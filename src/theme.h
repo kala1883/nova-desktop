@@ -18,7 +18,7 @@
 #define NOVA_FONT_FAMILY_DEFAULT L"Microsoft YaHei UI"
 #define NOVA_TERM_FONT_FAMILY_DEFAULT L"Consolas"
 
-/* 0 = Dark (night), 1 = Light (eye-friendly day). Stored in app/Nova/LightTheme. */
+/* 0 = Dark (Obsidian Instrument), 1 = Light (Kyoto Paper Studio). Stored in app/Nova/LightTheme. */
 extern BOOL nova_light_theme;
 extern wchar_t nova_font_family[32];
 extern int nova_font_size;
@@ -29,52 +29,55 @@ extern int nova_workspace_icon_size;
 extern int nova_files_icon_size;
 
 static inline COLORREF nova_theme_bg_for(BOOL light) {
-    return light ? RGB(240, 238, 231) : RGB(14, 19, 29);
+    return light ? RGB(237, 233, 224) : RGB(11, 13, 17);
 }
 static inline COLORREF nova_theme_panel_for(BOOL light) {
-    return light ? RGB(230, 228, 220) : RGB(22, 29, 42);
+    return light ? RGB(250, 248, 244) : RGB(19, 22, 30);
 }
 static inline COLORREF nova_theme_titlebar_for(BOOL light) {
-    return light ? RGB(221, 219, 210) : RGB(18, 24, 36);
+    return light ? RGB(229, 224, 213) : RGB(14, 17, 23);
+}
+static inline COLORREF nova_theme_input_for(BOOL light) {
+    return light ? RGB(255, 255, 255) : RGB(10, 12, 16);
 }
 static inline COLORREF nova_theme_text_for(BOOL light) {
-    return light ? RGB(42, 47, 45) : RGB(236, 241, 249);
+    return light ? RGB(28, 27, 24) : RGB(243, 245, 248);
 }
 static inline COLORREF nova_theme_muted_for(BOOL light) {
-    return light ? RGB(96, 104, 100) : RGB(167, 181, 202);
+    return light ? RGB(110, 106, 97) : RGB(126, 135, 153);
 }
 static inline COLORREF nova_theme_hover_for(BOOL light) {
-    return light ? RGB(210, 213, 205) : RGB(39, 51, 71);
+    return light ? RGB(236, 231, 221) : RGB(29, 34, 46);
 }
 static inline COLORREF nova_theme_active_row_for(BOOL light) {
-    return light ? RGB(205, 219, 212) : RGB(42, 56, 79);
+    return light ? RGB(227, 239, 234) : RGB(33, 26, 24);
 }
 static inline COLORREF nova_theme_button_for(BOOL light) {
-    return light ? RGB(221, 220, 212) : RGB(25, 34, 49);
+    return light ? RGB(243, 240, 233) : RGB(25, 29, 39);
 }
 static inline COLORREF nova_theme_button_disabled_for(BOOL light) {
-    return light ? RGB(233, 231, 224) : RGB(30, 38, 51);
+    return light ? RGB(239, 235, 227) : RGB(19, 22, 30);
 }
 static inline COLORREF nova_theme_accent_for(BOOL light) {
-    return light ? RGB(64, 112, 128) : RGB(53, 77, 122);
+    return light ? RGB(31, 110, 92) : RGB(255, 90, 31);
 }
 static inline COLORREF nova_theme_accent_hot_for(BOOL light) {
-    return light ? RGB(50, 92, 107) : RGB(76, 103, 159);
+    return light ? RGB(23, 89, 74) : RGB(255, 120, 71);
 }
 static inline COLORREF nova_theme_border_for(BOOL light) {
-    return light ? RGB(194, 193, 185) : RGB(42, 54, 74);
+    return light ? RGB(220, 214, 202) : RGB(34, 39, 51);
 }
 static inline COLORREF nova_theme_focus_for(BOOL light) {
-    return light ? RGB(74, 126, 143) : RGB(105, 151, 224);
+    return light ? RGB(31, 110, 92) : RGB(255, 120, 71);
 }
 static inline COLORREF nova_theme_gauge_track_for(BOOL light) {
-    return light ? RGB(206, 205, 197) : RGB(39, 52, 73);
+    return light ? RGB(225, 220, 209) : RGB(32, 37, 49);
 }
 static inline COLORREF nova_theme_disabled_for(BOOL light) {
-    return light ? RGB(149, 154, 149) : RGB(112, 128, 150);
+    return light ? RGB(165, 160, 150) : RGB(95, 103, 120);
 }
 static inline COLORREF nova_theme_popup_for(BOOL light) {
-    return light ? RGB(246, 245, 240) : RGB(27, 36, 51);
+    return light ? RGB(252, 250, 246) : RGB(22, 26, 35);
 }
 static inline COLORREF nova_theme_primary_text_for(BOOL light) {
     return light ? RGB(250, 249, 246) : RGB(255, 255, 255);
@@ -83,6 +86,7 @@ static inline COLORREF nova_theme_primary_text_for(BOOL light) {
 static inline COLORREF nova_theme_bg(void) { return nova_theme_bg_for(nova_light_theme); }
 static inline COLORREF nova_theme_panel(void) { return nova_theme_panel_for(nova_light_theme); }
 static inline COLORREF nova_theme_titlebar(void) { return nova_theme_titlebar_for(nova_light_theme); }
+static inline COLORREF nova_theme_input(void) { return nova_theme_input_for(nova_light_theme); }
 static inline COLORREF nova_theme_text(void) { return nova_theme_text_for(nova_light_theme); }
 static inline COLORREF nova_theme_muted(void) { return nova_theme_muted_for(nova_light_theme); }
 static inline COLORREF nova_theme_hover(void) { return nova_theme_hover_for(nova_light_theme); }
@@ -104,29 +108,72 @@ static inline COLORREF nova_theme_drag_ghost(void) {
     return nova_light_theme ? RGB(214, 220, 214) : RGB(30, 45, 60);
 }
 static inline COLORREF nova_theme_drag_marker(void) {
-    return nova_light_theme ? RGB(64, 112, 128) : RGB(63, 209, 242);
+    return nova_light_theme ? RGB(31, 110, 92) : RGB(255, 90, 31);
 }
 static inline COLORREF nova_theme_danger_fill(void) {
-    return nova_light_theme ? RGB(184, 82, 82) : RGB(180, 62, 68);
+    return nova_light_theme ? RGB(180, 62, 56) : RGB(196, 54, 48);
 }
 static inline COLORREF nova_theme_danger_edge(void) {
-    return nova_light_theme ? RGB(224, 134, 134) : RGB(226, 118, 118);
+    return nova_light_theme ? RGB(214, 112, 106) : RGB(232, 102, 96);
 }
 static inline COLORREF nova_theme_close_hot(void) {
     return RGB(196, 43, 28);
 }
 static inline COLORREF nova_theme_terminal_bg(void) {
-    return RGB(14, 19, 29);
+    return nova_light_theme ? RGB(25, 28, 26) : RGB(9, 11, 15);
 }
 static inline COLORREF nova_theme_terminal_fg(void) {
-    return RGB(236, 241, 249);
+    return nova_light_theme ? RGB(238, 240, 236) : RGB(238, 241, 246);
+}
+static inline void nova_draw_rounded_box(HDC dc, RECT rect, int radius, COLORREF parent_bg, COLORREF fill, COLORREF border, BOOL has_border) {
+    HBRUSH parent_brush = CreateSolidBrush(parent_bg);
+    if (parent_brush) { FillRect(dc, &rect, parent_brush); DeleteObject(parent_brush); }
+    int w = rect.right - rect.left, h = rect.bottom - rect.top;
+    if (w <= 0 || h <= 0) return;
+    if (radius < 1 || w < 6 || h < 6) {
+        HBRUSH fb = CreateSolidBrush(fill);
+        if (fb) { FillRect(dc, &rect, fb); DeleteObject(fb); }
+        if (has_border) { HBRUSH bb = CreateSolidBrush(border); if (bb) { FrameRect(dc, &rect, bb); DeleteObject(bb); } }
+        return;
+    }
+    int diam = radius * 2;
+    if (diam > w) diam = w;
+    if (diam > h) diam = h;
+    HBRUSH fb = CreateSolidBrush(fill);
+    HPEN pen = CreatePen(PS_SOLID, 1, has_border ? border : fill);
+    if (fb && pen) {
+        HGDIOBJ old_b = SelectObject(dc, fb), old_p = SelectObject(dc, pen);
+        RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, diam, diam);
+        SelectObject(dc, old_p); SelectObject(dc, old_b);
+    }
+    if (pen) DeleteObject(pen);
+    if (fb) DeleteObject(fb);
+}
+static inline void nova_frame_rounded(HDC dc, RECT rect, int radius, COLORREF border) {
+    int w = rect.right - rect.left, h = rect.bottom - rect.top;
+    if (w <= 0 || h <= 0) return;
+    int diam = radius * 2;
+    if (diam > w) diam = w;
+    if (diam > h) diam = h;
+    HPEN pen = CreatePen(PS_SOLID, 1, border);
+    if (pen) {
+        HGDIOBJ old_p = SelectObject(dc, pen), old_b = SelectObject(dc, GetStockObject(NULL_BRUSH));
+        RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, diam, diam);
+        SelectObject(dc, old_b); SelectObject(dc, old_p);
+        DeleteObject(pen);
+    }
+}
+static inline void nova_draw_accent_bar(HDC dc, RECT rect, COLORREF color) {
+    if (rect.right <= rect.left || rect.bottom <= rect.top) return;
+    HBRUSH b = CreateSolidBrush(color);
+    if (b) { FillRect(dc, &rect, b); DeleteObject(b); }
 }
 static inline COLORREF nova_theme_monitor_color(int kind) {
     static const COLORREF dark_colors[5] = {
-        RGB(63, 209, 242), RGB(175, 137, 255), RGB(245, 183, 94), RGB(93, 216, 152), RGB(104, 166, 255)
+        RGB(255, 90, 31), RGB(56, 189, 248), RGB(245, 158, 11), RGB(52, 211, 153), RGB(167, 139, 250)
     };
     static const COLORREF light_colors[5] = {
-        RGB(52, 120, 134), RGB(116, 88, 148), RGB(168, 108, 48), RGB(58, 128, 92), RGB(66, 108, 152)
+        RGB(31, 110, 92), RGB(184, 93, 59), RGB(166, 124, 55), RGB(59, 91, 126), RGB(79, 122, 77)
     };
     int idx = (kind >= 0 && kind < 5) ? kind : 4;
     return nova_light_theme ? light_colors[idx] : dark_colors[idx];
@@ -214,6 +261,28 @@ static inline void nova_apply_uxtheme_mode(BOOL light) {
     /* 2 = ForceDark, 3 = ForceLight on Win10 1903+ / Win11; no-op on Win7. */
     if (set_mode) set_mode(light ? 3 : 2);
     if (refresh_policy) refresh_policy();
+}
+
+static inline void nova_apply_window_chrome(HWND hwnd) {
+    if (!hwnd || !IsWindow(hwnd)) return;
+    HMODULE dwm = GetModuleHandleW(L"dwmapi.dll");
+    if (!dwm) dwm = LoadLibraryW(L"dwmapi.dll");
+    if (!dwm) return;
+    typedef HRESULT (WINAPI *DwmSetWindowAttributeFn)(HWND, DWORD, LPCVOID, DWORD);
+    DwmSetWindowAttributeFn set_attr = (DwmSetWindowAttributeFn)(void*)GetProcAddress(dwm, "DwmSetWindowAttribute");
+    if (!set_attr) return;
+    BOOL dark = !nova_light_theme;
+    /* 20 = DWMWA_USE_IMMERSIVE_DARK_MODE (Win10 20H1+/Win11), 19 = pre-20H1 fallback. */
+    if (FAILED(set_attr(hwnd, 20, &dark, sizeof(dark)))) {
+        set_attr(hwnd, 19, &dark, sizeof(dark));
+    }
+    /* Win11 22000+ native caption/text/border colors; safely ignored on Win7/10. */
+    COLORREF caption = nova_theme_titlebar();
+    COLORREF text = nova_theme_text();
+    COLORREF border = nova_theme_border();
+    set_attr(hwnd, 35, &caption, sizeof(caption));
+    set_attr(hwnd, 36, &text, sizeof(text));
+    set_attr(hwnd, 34, &border, sizeof(border));
 }
 
 #endif

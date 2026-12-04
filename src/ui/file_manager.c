@@ -35,7 +35,7 @@
 #define SAVE_TIMER 2
 #define SPLIT_SCALE 10000
 #define SPLIT_MIN_LOGICAL 96
-#define MANAGER_TOOLBAR_COUNT 7
+#define MANAGER_TOOLBAR_COUNT 5
 #define TAB_DRAG_TIMER_ID 7702
 #define TAB_DRAG_HOLD_MS 350
 #define PANE_LAYOUT_MESSAGE (WM_APP+42)
@@ -78,7 +78,7 @@ typedef struct Splitter {
 static struct {
     HWND window, status, toolbar[MANAGER_TOOLBAR_COUNT], tooltip, hot_button;
     HFONT font, icon_font;
-    HBRUSH background, panel;
+    HBRUSH background, panel, input;
     Pane panes[4];
     int active, layout, dpi, splits[12][3];
     int drag_layout, drag_split, drag_original;
@@ -113,6 +113,12 @@ static void cancel_tab_drag(Pane *p);
 static void popup_commands(Pane *p,HWND anchor);
 static void open_command_manager(void);
 static void update_pane_mode(Pane *p);
+static void update_nav_buttons(Pane *p){
+    if(!p)return;
+    Tab *t=current(p);
+    if(p->back)EnableWindow(p->back,t&&t->history_pos>0);
+    if(p->forward)EnableWindow(p->forward,t&&t->history_pos+1<t->history_count);
+}
 static void status_text(const wchar_t *s){SetWindowTextW(fm.status,s);fm.notice_until=GetTickCount64()+6000;}
 static void failure(const wchar_t *action,HRESULT hr){
     wchar_t text[320];swprintf(text,320,nova_text(L"%ls（0x%08lX）。请检查路径、设备连接或访问权限。",L"%ls (0x%08lX). Check the path, device connection, and access permissions."),action,(unsigned long)hr);status_text(text);
@@ -310,7 +316,7 @@ static HRESULT STDMETHODCALLTYPE event_complete(IExplorerBrowserEvents *self,PCI
     record_history(t);
     Pane *p=t->pane;
     for(int i=0;i<p->count;i++)if(p->items[i]==t){TCITEMW item={0};item.mask=TCIF_TEXT;item.pszText=t->title;TabCtrl_SetItem(p->tabs,i,&item);}
-    if(current(p)==t)SetWindowTextW(p->address,t->location);
+    if(current(p)==t){SetWindowTextW(p->address,t->location);update_nav_buttons(p);}
     if(!fm.closing)PostMessageW(p->window,PANE_LAYOUT_MESSAGE,0,0);
     if(!fm.loading&&!fm.closing)PostMessageW(fm.window,WM_APP+41,0,0);
     return S_OK;
@@ -393,7 +399,7 @@ static void select_tab(Pane *p,int index){
     if(index<0||index>=p->count)return;
     p->selected=index;TabCtrl_SetCurSel(p->tabs,index);
     for(int i=0;i<p->count;i++)ShowWindow(p->items[i]->host,i==index?SW_SHOW:SW_HIDE);
-    SetWindowTextW(p->address,current(p)->location);EnableWindow(p->close,p->count>1);EnableWindow(p->add,p->count<TAB_LIMIT);InvalidateRect(p->tabs,NULL,FALSE);
+    SetWindowTextW(p->address,current(p)->location);EnableWindow(p->close,p->count>1);EnableWindow(p->add,p->count<TAB_LIMIT);update_nav_buttons(p);InvalidateRect(p->tabs,NULL,FALSE);
     SetWindowTextW(p->command_button,current(p)->remote?nova_text(L"打开远程终端",L"Open remote terminal"):nova_text(L"执行默认命令或选择命令",L"Run default or choose a command"));
     arrange();
 }
@@ -428,13 +434,19 @@ static void refresh(Tab *t){
     IShellView *view=NULL;if(t&&t->browser&&SUCCEEDED(IExplorerBrowser_GetCurrentView(t->browser,&IID_IShellView,(void**)&view))){IShellView_Refresh(view);IShellView_Release(view);}
 }
 static void popup_favorites(void){
+    Tab *t=current(&fm.panes[fm.active]);
+    BOOL is_fav=FALSE;
+    if(t)for(int i=0;i<fm.favorite_count;i++)if(!compare_location(t->location,fm.favorites[i])){is_fav=TRUE;break;}
     HMENU m=CreatePopupMenu();
-    AppendMenuW(m,MF_STRING,1,nova_text(L"收藏当前目录",L"Add current folder to favorites"));AppendMenuW(m,MF_STRING,2,nova_text(L"移除当前目录收藏",L"Remove current folder from favorites"));AppendMenuW(m,MF_SEPARATOR,0,NULL);
+    AppendMenuW(m,MF_STRING|(!t||is_fav||fm.favorite_count>=FAVORITE_LIMIT?MF_GRAYED:0),1,nova_text(L"收藏当前目录",L"Add current folder to favorites"));
+    AppendMenuW(m,MF_STRING|(!t||!is_fav?MF_GRAYED:0),2,nova_text(L"移除当前目录收藏",L"Remove current folder from favorites"));
+    AppendMenuW(m,MF_SEPARATOR,0,NULL);
     AppendMenuW(m,MF_STRING,3,nova_text(L"此电脑",L"This PC"));AppendMenuW(m,MF_STRING,4,nova_text(L"桌面",L"Desktop"));AppendMenuW(m,MF_STRING,5,nova_text(L"下载",L"Downloads"));AppendMenuW(m,MF_STRING,6,nova_text(L"用户文件夹",L"User folder"));
     AppendMenuW(m,MF_SEPARATOR,0,NULL);
+    if(!fm.favorite_count)AppendMenuW(m,MF_STRING|MF_GRAYED,0,nova_text(L"暂无自定义收藏",L"No custom favorites yet"));
     for(int i=0;i<fm.favorite_count;i++)AppendMenuW(m,MF_STRING,100+i,fm.favorites[i]);
     RECT r;GetWindowRect(fm.toolbar[1],&r);UINT id=TrackPopupMenu(m,TPM_RETURNCMD|TPM_RIGHTBUTTON,r.left,r.bottom,0,fm.window,NULL);DestroyMenu(m);
-    Tab *t=current(&fm.panes[fm.active]);if(!t)return;
+    if(!t)return;
     if(id==1){
         for(int i=0;i<fm.favorite_count;i++)if(!compare_location(t->location,fm.favorites[i])){status_text(nova_text(L"此目录已在收藏中。",L"This folder is already a favorite."));return;}
         if(fm.favorite_count==FAVORITE_LIMIT){status_text(nova_text(L"收藏已满（32 项），请先移除不需要的收藏。",L"Favorites are full (32 items). Remove an unused favorite first."));return;}
@@ -448,14 +460,15 @@ static void popup_favorites(void){
     else if(id>=100&&id<(UINT)(100+fm.favorite_count)){const wchar_t *target=fm.favorites[id-100];int64_t a=0,b=0;ssh_location_parse(t->location,&a,NULL);ssh_location_parse(target,&b,NULL);if(a!=b)add_tab(t->pane,target);else navigate(t,target);}
 }
 static void view_menu(void){
+    Tab *t=current(&fm.panes[fm.active]);
     HMENU m=CreatePopupMenu();const wchar_t *labels_zh[]={L"详细信息",L"列表",L"小图标",L"大图标 / 缩略图",L"内容",L"平铺"};
     const wchar_t *labels_en[]={L"Details",L"List",L"Small icons",L"Large icons / thumbnails",L"Content",L"Tiles"};const wchar_t **labels=nova_english?labels_en:labels_zh;
     FOLDERVIEWMODE modes[]={FVM_DETAILS,FVM_LIST,FVM_SMALLICON,FVM_ICON,FVM_CONTENT,FVM_TILE};
-    for(int i=0;i<6;i++)AppendMenuW(m,MF_STRING,i+1,labels[i]);
+    for(int i=0;i<6;i++)AppendMenuW(m,MF_STRING|(t&&!t->remote&&t->view_mode==modes[i]?MF_CHECKED:0),i+1,labels[i]);
     AppendMenuW(m,MF_SEPARATOR,0,NULL);
     AppendMenuW(m,MF_STRING|(fm.navigation_tree?MF_CHECKED:0),20,nova_text(L"显示导航栏 / 目录树",L"Show navigation pane / folder tree"));
     RECT r;GetWindowRect(fm.toolbar[2],&r);UINT id=TrackPopupMenu(m,TPM_RETURNCMD,r.left,r.bottom,0,fm.window,NULL);DestroyMenu(m);
-    Tab *t=current(&fm.panes[fm.active]);IFolderView2 *v=NULL;
+    IFolderView2 *v=NULL;
     if(id>=1&&id<=6&&t&&t->browser&&SUCCEEDED(IExplorerBrowser_GetCurrentView(t->browser,&IID_IFolderView2,(void**)&v))){
         int size=id==4?max(48,nova_files_icon_size_value()):(id==5||id==6)?max(32,min(64,nova_files_icon_size_value())):id==3?24:16;
         t->view_mode=modes[id-1];t->icon_size=size;
@@ -588,19 +601,33 @@ static const wchar_t *button_glyph(int id){
     }return L"";
 }
 static LRESULT draw_button(DRAWITEMSTRUCT *d){
-    RECT r=d->rcItem;BOOL pressed=(d->itemState&ODS_SELECTED)!=0,hot=fm.hot_button==d->hwndItem&&!(d->itemState&ODS_DISABLED);
+    RECT r=d->rcItem;BOOL disabled=(d->itemState&ODS_DISABLED)!=0,pressed=(d->itemState&ODS_SELECTED)!=0,hot=fm.hot_button==d->hwndItem&&!disabled;
+    BOOL top_toolbar=(GetParent(d->hwndItem)==fm.window);
+    COLORREF parent_bg=top_toolbar?nova_theme_bg():nova_theme_panel();
     Pane *pane=d->CtlID==C_PANE_MODE?(Pane*)GetWindowLongPtrW(GetParent(d->hwndItem),GWLP_USERDATA):NULL;
-    COLORREF fill=pressed||(pane&&pane->server_mode)?nova_theme_accent():hot?nova_theme_hover():nova_theme_button();HBRUSH brush=CreateSolidBrush(fill);FillRect(d->hDC,&r,brush);DeleteObject(brush);
-    if(nova_light_theme&&!(pressed||(pane&&pane->server_mode))){HBRUSH edge=CreateSolidBrush(nova_theme_border());if(edge){FrameRect(d->hDC,&d->rcItem,edge);DeleteObject(edge);}}
+    BOOL is_pill=(d->CtlID==C_LAYOUT||d->CtlID==C_SERVERS||d->CtlID==C_PANE_MODE||d->CtlID==C_COMMAND);
+    BOOL accent_active=pressed||(pane&&pane->server_mode&&!disabled);
+    COLORREF fill=disabled?(is_pill?nova_theme_button_disabled():parent_bg):accent_active?nova_theme_accent():hot?nova_theme_hover():(is_pill?nova_theme_button():parent_bg);
+    BOOL has_border=is_pill&&!accent_active&&!disabled;
+    nova_draw_rounded_box(d->hDC,r,scale(6),parent_bg,fill,nova_theme_border(),has_border);
     if(pressed)OffsetRect(&r,0,scale(1));
-    SetBkMode(d->hDC,TRANSPARENT);SetTextColor(d->hDC,(d->itemState&ODS_DISABLED)?nova_theme_disabled():(pressed||(pane&&pane->server_mode))?nova_theme_primary_text():nova_theme_text());
+    SetBkMode(d->hDC,TRANSPARENT);SetTextColor(d->hDC,disabled?nova_theme_disabled():accent_active?nova_theme_primary_text():nova_theme_text());
     HFONT old=(HFONT)SelectObject(d->hDC,fm.icon_font);
-    if(d->CtlID==C_PANE_MODE){
-        if(r.right-r.left>=scale(64)){wchar_t text[64];GetWindowTextW(d->hwndItem,text,64);SelectObject(d->hDC,fm.font);RECT label=r;label.right-=scale(16);DrawTextW(d->hDC,text,-1,&label,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);SelectObject(d->hDC,fm.icon_font);RECT arrow=r;arrow.left=arrow.right-scale(16);DrawTextW(d->hDC,L"\xE70D",-1,&arrow,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);}
+    if(d->CtlID==C_LAYOUT&&r.right-r.left>=scale(78)){
+        RECT icon={r.left+scale(8),r.top,r.left+scale(26),r.bottom};DrawTextW(d->hDC,button_glyph(d->CtlID),-1,&icon,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
+        wchar_t text[64];GetWindowTextW(d->hwndItem,text,64);SelectObject(d->hDC,fm.font);
+        RECT label={r.left+scale(28),r.top,r.right-scale(20),r.bottom};DrawTextW(d->hDC,text,-1,&label,DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
+        SelectObject(d->hDC,fm.icon_font);RECT arrow={r.right-scale(20),r.top,r.right-scale(4),r.bottom};DrawTextW(d->hDC,L"\xE70D",-1,&arrow,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
+    }else if(d->CtlID==C_SERVERS&&r.right-r.left>=scale(68)){
+        RECT icon={r.left+scale(8),r.top,r.left+scale(26),r.bottom};DrawTextW(d->hDC,button_glyph(d->CtlID),-1,&icon,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
+        wchar_t text[64];GetWindowTextW(d->hwndItem,text,64);SelectObject(d->hDC,fm.font);
+        RECT label={r.left+scale(28),r.top,r.right-scale(8),r.bottom};DrawTextW(d->hDC,text,-1,&label,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
+    }else if(d->CtlID==C_PANE_MODE){
+        if(r.right-r.left>=scale(64)){wchar_t text[64];GetWindowTextW(d->hwndItem,text,64);SelectObject(d->hDC,fm.font);RECT label=r;label.left+=scale(4);label.right-=scale(16);DrawTextW(d->hDC,text,-1,&label,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);SelectObject(d->hDC,fm.icon_font);RECT arrow=r;arrow.left=arrow.right-scale(18);arrow.right-=scale(2);DrawTextW(d->hDC,L"\xE70D",-1,&arrow,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);}
         else DrawTextW(d->hDC,pane&&pane->server_mode?L"\xE968":L"\xE7F8",-1,&r,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
     }else if(d->CtlID==C_COMMAND){
         RECT icon=r;icon.right-=scale(16);DrawTextW(d->hDC,button_glyph(d->CtlID),-1,&icon,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
-        RECT divider=r;divider.left=divider.right-scale(16);divider.right=divider.left+1;HBRUSH line=CreateSolidBrush(nova_theme_border());FillRect(d->hDC,&divider,line);DeleteObject(line);
+        RECT divider=r;divider.left=divider.right-scale(16);divider.right=divider.left+1;divider.top+=scale(4);divider.bottom-=scale(4);HBRUSH line=CreateSolidBrush(nova_theme_border());if(line){FillRect(d->hDC,&divider,line);DeleteObject(line);}
         RECT arrow=r;arrow.left=arrow.right-scale(16);DrawTextW(d->hDC,L"\xE70D",-1,&arrow,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
     }else DrawTextW(d->hDC,button_glyph(d->CtlID),-1,&r,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
     SelectObject(d->hDC,old);
@@ -610,19 +637,24 @@ static LRESULT draw_tab(Pane *p,DRAWITEMSTRUCT *d){
     if(d->itemID==(UINT)-1)return TRUE;
     wchar_t text[128]=L"";TCITEMW item={0};item.mask=TCIF_TEXT;item.pszText=text;item.cchTextMax=128;TabCtrl_GetItem(d->hwndItem,(int)d->itemID,&item);
     BOOL selected=(int)d->itemID==p->selected;
-    COLORREF fill=selected?nova_theme_accent():nova_theme_button();
-    COLORREF ink=selected?nova_theme_primary_text():nova_theme_tab_inactive_text();
-    HBRUSH brush=CreateSolidBrush(fill);FillRect(d->hDC,&d->rcItem,brush);DeleteObject(brush);
-    RECT edge=d->rcItem;HBRUSH border=CreateSolidBrush(selected?(p->index==fm.active?nova_theme_focus():nova_theme_accent()):nova_theme_border());
-    if(selected){edge.bottom=edge.top+scale(3);FillRect(d->hDC,&edge,border);}else{edge.left=edge.right-1;FillRect(d->hDC,&edge,border);}DeleteObject(border);
-    RECT label=d->rcItem;label.left+=scale(8);label.right-=scale(8);label.top+=selected?scale(2):0;
+    BOOL active_pane=(p->index==fm.active);
+    COLORREF fill=selected?(active_pane?nova_theme_accent():nova_theme_active_row()):nova_theme_panel();
+    COLORREF ink=selected?(active_pane?nova_theme_primary_text():nova_theme_text()):nova_theme_tab_inactive_text();
+    FillRect(d->hDC,&d->rcItem,fm.panel);
+    RECT pill=d->rcItem;InflateRect(&pill,-scale(1),-scale(2));
+    nova_draw_rounded_box(d->hDC,pill,scale(6),nova_theme_panel(),fill,selected&&!active_pane?nova_theme_border():fill,selected&&!active_pane);
+    if(!selected&&(int)d->itemID+1<p->count&&(int)d->itemID+1!=p->selected){
+        RECT sep={d->rcItem.right-1,d->rcItem.top+scale(6),d->rcItem.right,d->rcItem.bottom-scale(6)};
+        HBRUSH border=CreateSolidBrush(nova_theme_border());if(border){FillRect(d->hDC,&sep,border);DeleteObject(border);}
+    }
+    RECT label=pill;label.left+=scale(8);label.right-=scale(8);
     SetBkMode(d->hDC,TRANSPARENT);SetTextColor(d->hDC,ink);HFONT old=(HFONT)SelectObject(d->hDC,fm.font);
     DrawTextW(d->hDC,text,-1,&label,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);SelectObject(d->hDC,old);
     if(p->tab_dragging&&(p->tab_drop_index==(int)d->itemID||(p->tab_drop_index==p->count&&(int)d->itemID==p->count-1))){
         RECT marker=d->rcItem;int width=scale(2);if(p->tab_drop_index==p->count){marker.left=marker.right-width;}else marker.right=marker.left+width;
         HBRUSH accent=CreateSolidBrush(nova_theme_focus());FillRect(d->hDC,&marker,accent);DeleteObject(accent);
     }
-    if(d->itemState&ODS_FOCUS){RECT focus=d->rcItem;InflateRect(&focus,-3,-3);DrawFocusRect(d->hDC,&focus);}return TRUE;
+    if(d->itemState&ODS_FOCUS){RECT focus=pill;InflateRect(&focus,-2,-2);DrawFocusRect(d->hDC,&focus);}return TRUE;
 }
 static int tab_at(Pane *p,POINT point){
     TCHITTESTINFO hit={0};hit.pt=point;return TabCtrl_HitTest(p->tabs,&hit);
@@ -702,6 +734,7 @@ static void refresh_command_editor_list(void){
     SendMessageW(fm.command_list,LB_SETCURSEL,fm.command_selected,0);
     EnableWindow(fm.command_new,fm.command_draft.count<FILE_COMMAND_LIMIT);
     EnableWindow(fm.command_delete,fm.command_draft.count>1);
+    EnableWindow(fm.command_default,fm.command_selected>=0&&fm.command_selected!=fm.command_draft.default_index);
 }
 static void show_command_editor_item(void){
     if(fm.command_selected<0||fm.command_selected>=fm.command_draft.count)return;
@@ -729,7 +762,9 @@ static void new_command_editor_item(void){
 }
 static void delete_command_editor_item(void){
     if(fm.command_draft.count<=1||fm.command_selected<0||!save_command_editor_item())return;
-    if(MessageBoxW(fm.command_window,nova_text(L"删除这条命令预设？不会运行命令，也不会修改目录内容。",L"Delete this command preset? No command will run and folder contents will not change."),nova_text(L"删除命令",L"Delete command"),MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)!=IDYES)return;
+    wchar_t prompt[256];
+    swprintf(prompt,256,nova_text(L"删除命令预设「%ls」？\n不会执行命令，也不会修改目录内容。",L"Delete command preset \"%ls\"?\nNo command will run and folder contents will not change."),fm.command_draft.items[fm.command_selected].name);
+    if(MessageBoxW(fm.command_window,prompt,nova_text(L"删除命令",L"Delete command"),MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)!=IDYES)return;
     FileCommandList next=fm.command_draft;if(!file_command_remove(&next,fm.command_selected))return;
     if(!store_save_file_commands(&next)){MessageBoxW(fm.command_window,store_error(),L"NOVA Desktop",MB_OK|MB_ICONWARNING);return;}
     fm.command_draft=next;fm.commands=next;if(fm.command_selected>=next.count)fm.command_selected=next.count-1;show_command_editor_item();status_text(nova_text(L"命令预设已删除；未执行任何命令。",L"Command preset deleted; no command was run."));
@@ -741,30 +776,28 @@ static void default_command_editor_item(void){
     fm.command_draft=next;fm.commands=next;refresh_command_editor_list();status_text(nova_text(L"默认命令已更新。",L"Default command updated."));
 }
 static LRESULT draw_command_editor_button(DRAWITEMSTRUCT *draw){
-    BOOL hot=fm.hot_button==draw->hwndItem&&!(draw->itemState&ODS_DISABLED),pressed=(draw->itemState&ODS_SELECTED)!=0;
+    BOOL disabled=(draw->itemState&ODS_DISABLED)!=0,hot=fm.hot_button==draw->hwndItem&&!disabled,pressed=(draw->itemState&ODS_SELECTED)!=0;
     BOOL primary=draw->CtlID==COMMAND_SAVE;
-    BOOL disabled=(draw->itemState&ODS_DISABLED)!=0;
-    COLORREF fill=pressed?nova_theme_accent_hot():primary&&!disabled?nova_theme_accent():disabled?nova_theme_button_disabled():hot?nova_theme_hover():nova_theme_button();
-    HBRUSH brush=CreateSolidBrush(fill);FillRect(draw->hDC,&draw->rcItem,brush);DeleteObject(brush);
-    if(nova_light_theme&&!primary&&!pressed){HBRUSH edge=CreateSolidBrush(nova_theme_border());if(edge){FrameRect(draw->hDC,&draw->rcItem,edge);DeleteObject(edge);}}
-    wchar_t label[80];GetWindowTextW(draw->hwndItem,label,80);SetBkMode(draw->hDC,TRANSPARENT);SetTextColor(draw->hDC,disabled?nova_theme_disabled():(primary||pressed)?nova_theme_primary_text():nova_theme_text());
-    HFONT old=SelectObject(draw->hDC,fm.font);DrawTextW(draw->hDC,label,-1,&draw->rcItem,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);SelectObject(draw->hDC,old);
+    COLORREF fill=disabled?nova_theme_button_disabled():primary?(pressed||hot?nova_theme_accent_hot():nova_theme_accent()):(pressed||hot?nova_theme_hover():nova_theme_button());
+    nova_draw_rounded_box(draw->hDC,draw->rcItem,scale(6),nova_theme_bg(),fill,nova_theme_border(),!primary);
+    wchar_t label[80];GetWindowTextW(draw->hwndItem,label,80);SetBkMode(draw->hDC,TRANSPARENT);SetTextColor(draw->hDC,disabled?nova_theme_disabled():primary?nova_theme_primary_text():nova_theme_text());
+    HFONT old=SelectObject(draw->hDC,fm.font);DrawTextW(draw->hDC,label,-1,&draw->rcItem,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);SelectObject(draw->hDC,old);
     if(draw->itemState&ODS_FOCUS){RECT focus=draw->rcItem;InflateRect(&focus,-3,-3);DrawFocusRect(draw->hDC,&focus);}return TRUE;
 }
 static LRESULT CALLBACK command_editor_proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
     switch(msg){
     case WM_CREATE:{fm.command_window=h;
-        fm.command_list=child(h,L"LISTBOX",nova_text(L"命令预设",L"Command presets"),WS_BORDER|WS_VSCROLL|LBS_NOTIFY,COMMAND_LIST);
+        fm.command_list=child(h,L"LISTBOX",nova_text(L"命令预设",L"Command presets"),WS_VSCROLL|LBS_NOTIFY|LBS_NOINTEGRALHEIGHT,COMMAND_LIST);
         SetWindowTheme(fm.command_list,nova_light_theme?L"Explorer":L"DarkMode_Explorer",NULL);
         fm.command_name_label=child(h,L"STATIC",nova_text(L"名称",L"Name"),SS_LEFT,3200);
         SetWindowLongPtrW(fm.command_name_label,GWL_STYLE,GetWindowLongPtrW(fm.command_name_label,GWL_STYLE)&~WS_TABSTOP);
-        fm.command_name=child(h,L"EDIT",L"",WS_BORDER|ES_AUTOHSCROLL,COMMAND_NAME);SendMessageW(fm.command_name,EM_SETLIMITTEXT,FILE_COMMAND_NAME_CAP-1,0);
+        fm.command_name=child(h,L"EDIT",L"",ES_AUTOHSCROLL,COMMAND_NAME);SendMessageW(fm.command_name,EM_SETLIMITTEXT,FILE_COMMAND_NAME_CAP-1,0);SendMessageW(fm.command_name,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELPARAM(scale(8),scale(8)));
         fm.command_text_label=child(h,L"STATIC",nova_text(L"命令",L"Command"),SS_LEFT,3201);
         SetWindowLongPtrW(fm.command_text_label,GWL_STYLE,GetWindowLongPtrW(fm.command_text_label,GWL_STYLE)&~WS_TABSTOP);
-        fm.command_text=child(h,L"EDIT",L"",WS_BORDER|ES_AUTOHSCROLL,COMMAND_TEXT);SendMessageW(fm.command_text,EM_SETLIMITTEXT,FILE_COMMAND_TEXT_CAP-1,0);
+        fm.command_text=child(h,L"EDIT",L"",ES_AUTOHSCROLL,COMMAND_TEXT);SendMessageW(fm.command_text,EM_SETLIMITTEXT,FILE_COMMAND_TEXT_CAP-1,0);SendMessageW(fm.command_text,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELPARAM(scale(8),scale(8)));
         fm.command_new=button(h,nova_text(L"新建",L"New"),COMMAND_NEW);fm.command_delete=button(h,nova_text(L"删除",L"Delete"),COMMAND_DELETE);
         fm.command_save=button(h,nova_text(L"保存",L"Save"),COMMAND_SAVE);fm.command_default=button(h,nova_text(L"设为默认",L"Set as default"),COMMAND_SET_DEFAULT);fm.command_close=button(h,nova_text(L"关闭",L"Close"),COMMAND_CLOSE);
-        refresh_command_editor_list();show_command_editor_item();command_editor_layout();BOOL dark=!nova_light_theme;DwmSetWindowAttribute(h,20,&dark,sizeof(dark));return 0;}
+        refresh_command_editor_list();show_command_editor_item();command_editor_layout();nova_apply_window_chrome(h);return 0;}
     case WM_GETMINMAXINFO:((MINMAXINFO*)lp)->ptMinTrackSize.x=scale(660);((MINMAXINFO*)lp)->ptMinTrackSize.y=scale(360);return 0;
     case WM_SIZE:command_editor_layout();return 0;
     case WM_COMMAND:
@@ -775,7 +808,9 @@ static LRESULT CALLBACK command_editor_proc(HWND h,UINT msg,WPARAM wp,LPARAM lp)
     case WM_CTLCOLOREDIT:case WM_CTLCOLORLISTBOX:SetTextColor((HDC)wp,nova_theme_text());SetBkColor((HDC)wp,nova_theme_panel());return (LRESULT)fm.panel;
     case WM_PAINT:{PAINTSTRUCT ps;HDC dc=BeginPaint(h,&ps);RECT r;GetClientRect(h,&r);FillRect(dc,&r,fm.background);SetBkMode(dc,TRANSPARENT);SetTextColor(dc,nova_theme_text());HFONT old=SelectObject(dc,fm.font);
         RECT title={scale(24),scale(18),r.right-scale(24),scale(46)};DrawTextW(dc,nova_text(L"命令预设",L"Command presets"),-1,&title,DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
-        RECT help={scale(214),scale(224),r.right-scale(24),r.bottom-scale(72)};SetTextColor(dc,nova_theme_muted());DrawTextW(dc,nova_text(L"主按钮执行默认命令；箭头菜单可运行任意预设。命令始终以当前窗格目录作为工作目录。",L"The main button runs the default; its arrow menu runs any preset. Commands always use the current pane folder as their working directory."),-1,&help,DT_LEFT|DT_TOP|DT_WORDBREAK|DT_NOPREFIX);SelectObject(dc,old);EndPaint(h,&ps);return 0;}
+        HWND framed[]={fm.command_list,fm.command_name,fm.command_text};
+        for(int i=0;i<3;i++)if(framed[i]){RECT cr;GetWindowRect(framed[i],&cr);MapWindowPoints(NULL,h,(POINT*)&cr,2);InflateRect(&cr,2,2);nova_frame_rounded(dc,cr,scale(6),nova_theme_border());}
+        RECT help={scale(214),scale(224),r.right-scale(24),r.bottom-scale(72)};SetTextColor(dc,nova_theme_muted());DrawTextW(dc,nova_text(L"以当前活动窗格目录作为工作目录。",L"Runs in the active pane folder."),-1,&help,DT_LEFT|DT_TOP|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);SelectObject(dc,old);EndPaint(h,&ps);return 0;}
     case WM_ERASEBKGND:return 1;
     case WM_CLOSE:if(save_command_editor_item())DestroyWindow(h);return 0;
     case WM_DESTROY:fm.command_window=fm.command_list=fm.command_name_label=fm.command_name=fm.command_text_label=fm.command_text=fm.command_new=fm.command_delete=fm.command_save=fm.command_default=fm.command_close=NULL;return 0;
@@ -793,11 +828,11 @@ static void open_command_manager(void){
 }
 static void pane_layout(Pane *p){
     if(!p->window)return;
-    RECT r;GetClientRect(p->window,&r);int w=r.right,h=r.bottom,s=scale(4),bh=scale(max(28,nova_ui_scaled_size(14)+12));
-    BOOL compact_tabs=w<scale(180);int mode_width=w>=scale(300)?scale(84):scale(32),add_left=w-scale(compact_tabs?34:68),mode_left=add_left-scale(4)-mode_width;
-    MoveWindow(p->tabs,s,s,max(1,mode_left-2*s),bh,TRUE);MoveWindow(p->mode_button,mode_left,s,mode_width,bh,TRUE);
-    MoveWindow(p->add,add_left,s,scale(32),bh,TRUE);ShowWindow(p->close,compact_tabs?SW_HIDE:SW_SHOW);MoveWindow(p->close,w-scale(34),s,scale(30),bh,TRUE);
-    int y=s+bh+scale(4),button_width=scale(32),button_gap=scale(4),group_gap=scale(12),command_width=scale(48);HWND nav[]={p->back,p->forward,p->up,p->refresh};HWND actions[]={p->cut,p->paste,p->delete_file,p->new_folder};
+    RECT r;GetClientRect(p->window,&r);int w=r.right,h=r.bottom,s=scale(6),bh=scale(max(26,nova_ui_scaled_size(14)+10));
+    BOOL compact_tabs=w<scale(180);int mode_width=w>=scale(300)?scale(84):scale(32),add_left=w-s-scale(compact_tabs?30:64),mode_left=add_left-scale(4)-mode_width;
+    MoveWindow(p->tabs,s,s,max(1,mode_left-s-scale(4)),bh,TRUE);MoveWindow(p->mode_button,mode_left,s,mode_width,bh,TRUE);
+    MoveWindow(p->add,add_left,s,scale(30),bh,TRUE);ShowWindow(p->close,compact_tabs?SW_HIDE:SW_SHOW);MoveWindow(p->close,w-s-scale(30),s,scale(30),bh,TRUE);
+    int y=s+bh+scale(4),button_width=scale(30),button_gap=scale(3),group_gap=scale(10),command_width=scale(48);HWND nav[]={p->back,p->forward,p->up,p->refresh};HWND actions[]={p->cut,p->paste,p->delete_file,p->new_folder};
     int needed=2*s+8*button_width+6*button_gap+2*group_gap+command_width;
     if(w>=needed){
         ShowWindow(p->navigation_menu,SW_HIDE);int x=s;
@@ -812,8 +847,8 @@ static void pane_layout(Pane *p){
         int x=s;MoveWindow(p->navigation_menu,x,y,button_width,bh,TRUE);x+=button_width+button_gap;
         for(int i=0;i<4;i++){ShowWindow(actions[i],SW_SHOW);MoveWindow(actions[i],x,y,button_width,bh,TRUE);x+=button_width+button_gap;}
     }
-    int addr_y=y+bh+scale(6),host_y=addr_y+bh+scale(5);
-    MoveWindow(p->address,s,addr_y,w-scale(42),bh,TRUE);MoveWindow(p->go,w-scale(36),addr_y,scale(32),bh,TRUE);
+    int addr_y=y+bh+scale(5),host_y=addr_y+bh+scale(6);
+    MoveWindow(p->address,s+scale(2),addr_y,max(1,w-2*s-scale(4)),bh,TRUE);
     for(int i=0;i<p->count;i++){
         Tab *t=p->items[i];if(t->remote&&t->host){MoveWindow(t->host,s,host_y,max(1,w-2*s),max(1,h-host_y-s),TRUE);continue;}if(!t->browser)continue;MoveWindow(t->host,s,host_y,w-2*s>0?w-2*s:1,h-host_y-s>0?h-host_y-s:1,TRUE);
         RECT rect;GetClientRect(t->host,&rect);IExplorerBrowser_SetRect(t->browser,NULL,rect);
@@ -898,11 +933,16 @@ static void cancel_splitter(BOOL restore){
 }
 static void arrange(void){
     if(!fm.window)return;
-    RECT r;GetClientRect(fm.window,&r);int gap=scale(4),top=scale(46),bottom=scale(27);
-    int x=scale(8),y=scale(8);
-    for(int i=0;i<MANAGER_TOOLBAR_COUNT;i++){
-        MoveWindow(fm.toolbar[i],x,y,scale(34),scale(30),TRUE);x+=scale(40);
+    RECT r;GetClientRect(fm.window,&r);int gap=scale(6),top=scale(46),bottom=scale(27);
+    int x=scale(8),y=scale(7),th=scale(32);
+    int layout_w=r.right>=scale(420)?scale(124):scale(36);
+    int servers_w=r.right>=scale(420)?scale(96):scale(36);
+    MoveWindow(fm.toolbar[0],x,y,layout_w,th,TRUE);x+=layout_w+scale(10);
+    for(int i=1;i<=3;i++){
+        MoveWindow(fm.toolbar[i],x,y,scale(34),th,TRUE);x+=scale(38);
     }
+    int servers_x=max(x+scale(8),r.right-scale(8)-servers_w);
+    MoveWindow(fm.toolbar[4],servers_x,y,servers_w,th,TRUE);
     MoveWindow(fm.status,scale(8),r.bottom-bottom,r.right-scale(16),bottom,TRUE);
     RECT boxes[4];int count=pane_rects(fm.layout,r.right,r.bottom-top-bottom,boxes);
     if(fm.active>=count)fm.active=0;
@@ -1001,15 +1041,17 @@ static LRESULT CALLBACK pane_proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
     if(!p)return DefWindowProcW(h,msg,wp,lp);
     switch(msg){
     case SSH_VIEW_NAVIGATED:for(int i=0;i<p->count;i++){Tab *t=p->items[i];if(t->remote&&t->host==(HWND)wp&&ssh_view_location(t->host,t->location,LOCATION_SIZE)){
-        ssh_view_title(t->host,t->title,128);TCITEMW item={0};item.mask=TCIF_TEXT;item.pszText=t->title;TabCtrl_SetItem(p->tabs,i,&item);record_history(t);if(current(p)==t)SetWindowTextW(p->address,t->location);save_session();break;}}return 0;
+        ssh_view_title(t->host,t->title,128);TCITEMW item={0};item.mask=TCIF_TEXT;item.pszText=t->title;TabCtrl_SetItem(p->tabs,i,&item);record_history(t);if(current(p)==t){SetWindowTextW(p->address,t->location);update_nav_buttons(p);}save_session();break;}}return 0;
     case WM_COMMAND:activate(p);if(HIWORD(wp)==BN_CLICKED)command(p,LOWORD(wp));return 0;
     case WM_NOTIFY:if(((NMHDR*)lp)->hwndFrom==p->tabs&&((NMHDR*)lp)->code==TCN_SELCHANGE){activate(p);select_tab(p,TabCtrl_GetCurSel(p->tabs));save_session();}return 0;
     case WM_SIZE:case PANE_LAYOUT_MESSAGE:pane_layout(p);return 0;
     case WM_DRAWITEM:{DRAWITEMSTRUCT *draw=(DRAWITEMSTRUCT*)lp;return draw->hwndItem==p->tabs?draw_tab(p,draw):draw_button(draw);}
-    case WM_CTLCOLOREDIT:SetTextColor((HDC)wp,nova_theme_text());SetBkColor((HDC)wp,nova_theme_panel());return (LRESULT)fm.panel;
-    case WM_PAINT:{PAINTSTRUCT ps;HDC dc=BeginPaint(h,&ps);RECT r;GetClientRect(h,&r);FillRect(dc,&r,fm.panel);
-        HBRUSH b=CreateSolidBrush(p->index==fm.active?nova_theme_focus():nova_theme_border());
-        if(b){FrameRect(dc,&r,b);if(p->index==fm.active){RECT top=r;top.bottom=top.top+scale(2);FillRect(dc,&top,b);}DeleteObject(b);}
+    case WM_CTLCOLOREDIT:SetTextColor((HDC)wp,nova_theme_text());SetBkColor((HDC)wp,nova_theme_input());return (LRESULT)(fm.input?fm.input:fm.panel);
+    case WM_PAINT:{PAINTSTRUCT ps;HDC dc=BeginPaint(h,&ps);RECT r;GetClientRect(h,&r);
+        BOOL is_active=(p->index==fm.active);
+        nova_draw_rounded_box(dc,r,scale(10),nova_theme_bg(),nova_theme_panel(),is_active?nova_theme_accent():nova_theme_border(),TRUE);
+        if(is_active){RECT top={r.left+scale(10),r.top+1,r.right-scale(10),r.top+scale(3)};nova_draw_accent_bar(dc,top,nova_theme_accent());}
+        if(p->address){RECT ar;GetWindowRect(p->address,&ar);MapWindowPoints(NULL,h,(POINT*)&ar,2);InflateRect(&ar,scale(2),scale(2));nova_draw_rounded_box(dc,ar,scale(6),nova_theme_panel(),nova_theme_input(),nova_theme_border(),TRUE);}
         EndPaint(h,&ps);return 0;}
     case WM_ERASEBKGND:return 1;
     }return DefWindowProcW(h,msg,wp,lp);
@@ -1023,9 +1065,9 @@ static void initialize_panes(void){
         p->mode_button=button(p->window,nova_text(L"本地",L"Local"),C_PANE_MODE);
         p->back=button(p->window,nova_text(L"后退",L"Back"),C_BACK);p->forward=button(p->window,nova_text(L"前进",L"Forward"),C_FORWARD);p->up=button(p->window,nova_text(L"上级",L"Up"),C_UP);p->refresh=button(p->window,nova_text(L"刷新",L"Refresh"),C_REFRESH);
         p->cut=button(p->window,nova_text(L"剪切",L"Cut"),C_CUT);p->paste=button(p->window,nova_text(L"粘贴",L"Paste"),C_PASTE);p->delete_file=button(p->window,nova_text(L"删除",L"Delete"),C_DELETE);p->new_folder=button(p->window,nova_text(L"新建文件夹",L"New folder"),C_NEWFOLDER);p->navigation_menu=button(p->window,nova_text(L"更多导航",L"More navigation"),C_NAVMENU);p->command_button=button(p->window,nova_text(L"执行默认命令或选择命令",L"Run default or choose a command"),C_COMMAND);
-        p->address=child(p->window,L"EDIT",L"",ES_AUTOHSCROLL,C_ADDRESS);SendMessageW(p->address,EM_SETLIMITTEXT,LOCATION_SIZE-1,0);SendMessageW(p->address,EM_SETCUEBANNER,TRUE,(LPARAM)nova_text(L"目录或命令（> 强制命令）  Ctrl+L",L"Folder or command (> forces command)  Ctrl+L"));
-        p->go=button(p->window,nova_text(L"转到",L"Go"),C_GO);
-        add_tip(p->add,nova_text(L"新建标签 (Ctrl+T)",L"New tab (Ctrl+T)"));add_tip(p->close,nova_text(L"关闭标签 (Ctrl+W)",L"Close tab (Ctrl+W)"));add_tip(p->back,nova_text(L"后退 (Alt+←)",L"Back (Alt+Left)"));add_tip(p->forward,nova_text(L"前进 (Alt+→)",L"Forward (Alt+Right)"));add_tip(p->up,nova_text(L"上级目录 (Alt+↑)",L"Parent folder (Alt+Up)"));add_tip(p->refresh,nova_text(L"刷新 (F5)",L"Refresh (F5)"));add_tip(p->address,nova_text(L"输入目录可切换；输入命令可在当前目录启动 cmd；> 强制按命令执行",L"Enter a folder to navigate, or a command to start cmd here; > forces command mode"));add_tip(p->go,nova_text(L"打开目录或在当前目录执行命令",L"Open the folder or run the command in the current folder"));
+        p->address=child(p->window,L"EDIT",L"",ES_AUTOHSCROLL,C_ADDRESS);SendMessageW(p->address,EM_SETLIMITTEXT,LOCATION_SIZE-1,0);SendMessageW(p->address,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELPARAM(scale(6),scale(6)));SendMessageW(p->address,EM_SETCUEBANNER,TRUE,(LPARAM)nova_text(L"目录或命令（> 强制命令）  Ctrl+L",L"Folder or command (> forces command)  Ctrl+L"));
+        p->go=NULL;
+        add_tip(p->add,nova_text(L"新建标签 (Ctrl+T)",L"New tab (Ctrl+T)"));add_tip(p->close,nova_text(L"关闭标签 (Ctrl+W)",L"Close tab (Ctrl+W)"));add_tip(p->back,nova_text(L"后退 (Alt+←)",L"Back (Alt+Left)"));add_tip(p->forward,nova_text(L"前进 (Alt+→)",L"Forward (Alt+Right)"));add_tip(p->up,nova_text(L"上级目录 (Alt+↑)",L"Parent folder (Alt+Up)"));add_tip(p->refresh,nova_text(L"刷新 (F5)",L"Refresh (F5)"));add_tip(p->address,nova_text(L"输入目录按 Enter 切换；输入命令在当前目录启动 cmd；> 强制按命令执行",L"Enter a folder and press Enter to navigate, or a command to start cmd here; > forces command mode"));
         add_tip(p->tabs,nova_text(L"按住标签后拖动可更改顺序",L"Press and hold a tab, then drag to reorder"));add_tip(p->cut,nova_text(L"剪切当前窗格的所选文件 (Ctrl+X)",L"Cut the selected files in this pane (Ctrl+X)"));add_tip(p->paste,nova_text(L"粘贴到当前窗格 (Ctrl+V)",L"Paste into this pane (Ctrl+V)"));add_tip(p->delete_file,nova_text(L"删除当前窗格的所选文件 (Delete)",L"Delete the selected files in this pane (Delete)"));add_tip(p->new_folder,nova_text(L"在当前窗格新建文件夹 (Ctrl+Shift+N)",L"Create a folder in this pane (Ctrl+Shift+N)"));add_tip(p->navigation_menu,nova_text(L"更多导航操作和命令",L"More navigation actions and commands"));add_tip(p->command_button,nova_text(L"单击左侧执行默认命令；单击箭头选择或管理命令",L"Click the left side to run the default command; click the arrow to choose or manage commands"));
         add_tip(p->mode_button,nova_text(L"切换此窗格的本地 / 服务器模式",L"Switch this pane between local and server mode"));
         wchar_t section[32],key[32],location[LOCATION_SIZE];swprintf(section,32,L"Pane%d",i);
@@ -1045,15 +1087,15 @@ static LRESULT CALLBACK manager_proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
     switch(msg){
     case WM_CREATE:{fm.window=h;fm.loading=TRUE;
         HDC dc=GetDC(h);fm.dpi=GetDeviceCaps(dc,LOGPIXELSX);ReleaseDC(h,dc);
-        fm.background=CreateSolidBrush(nova_theme_bg());fm.panel=CreateSolidBrush(nova_theme_panel());
+        fm.background=CreateSolidBrush(nova_theme_bg());fm.panel=CreateSolidBrush(nova_theme_panel());fm.input=CreateSolidBrush(nova_theme_input());
         fm.font=nova_create_ui_font(fm.dpi,14,FW_NORMAL);
         fm.icon_font=CreateFontW(-scale(16),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe MDL2 Assets");
         fm.tooltip=CreateWindowExW(WS_EX_TOPMOST,TOOLTIPS_CLASSW,NULL,WS_POPUP|TTS_ALWAYSTIP|TTS_NOPREFIX,CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,h,NULL,GetModuleHandleW(NULL),NULL);
-        const int toolbar_ids[]={C_LAYOUT,C_FAVORITES,C_VIEW,C_COPY,C_RENAME,C_HELP,C_SERVERS};
-        const wchar_t *names_zh[]={L"四窗格",L"目录收藏",L"视图",L"复制",L"重命名",L"帮助",L"服务器"};
-        const wchar_t *names_en[]={L"Four panes",L"Favorites",L"View",L"Copy",L"Rename",L"Help",L"Servers"};
-        const wchar_t *tips_zh[]={L"切换窗格布局",L"目录收藏",L"切换文件视图",L"复制当前窗格的所选文件 (Ctrl+C)",L"重命名当前窗格的所选文件 (F2)",L"帮助与快捷键",L"管理 SSH 服务器并在新标签连接"};
-        const wchar_t *tips_en[]={L"Change pane layout",L"Folder favorites",L"Change file view",L"Copy the selected files in the current pane (Ctrl+C)",L"Rename the selected file in the current pane (F2)",L"Help and keyboard shortcuts",L"Manage SSH servers and connect in a new tab"};
+        const int toolbar_ids[]={C_LAYOUT,C_FAVORITES,C_VIEW,C_HELP,C_SERVERS};
+        const wchar_t *names_zh[]={L"四窗格",L"目录收藏",L"视图",L"帮助",L"服务器"};
+        const wchar_t *names_en[]={L"Four panes",L"Favorites",L"View",L"Help",L"Servers"};
+        const wchar_t *tips_zh[]={L"切换窗格布局",L"目录收藏",L"切换文件视图",L"帮助与快捷键",L"管理 SSH 服务器并在新标签连接"};
+        const wchar_t *tips_en[]={L"Change pane layout",L"Folder favorites",L"Change file view",L"Help and keyboard shortcuts",L"Manage SSH servers and connect in a new tab"};
         const wchar_t **names=nova_english?names_en:names_zh,**tips=nova_english?tips_en:tips_zh;
         for(int i=0;i<MANAGER_TOOLBAR_COUNT;i++){fm.toolbar[i]=button(h,names[i],toolbar_ids[i]);add_tip(fm.toolbar[i],tips[i]);}
         fm.status=child(h,L"STATIC",nova_text(L"正在加载目录…",L"Loading folders…"),SS_LEFTNOWORDWRAP,300);
@@ -1062,7 +1104,7 @@ static LRESULT CALLBACK manager_proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
         fm.favorite_count=session_int(L"Manager",L"FavoriteCount",0);if(fm.favorite_count<0||fm.favorite_count>FAVORITE_LIMIT)fm.favorite_count=0;
         for(int i=0;i<fm.favorite_count;i++){wchar_t key[32];swprintf(key,32,L"Item%d",i);session_get(L"Favorites",key,L"",fm.favorites[i],LOCATION_SIZE);}
         initialize_panes();fm.loading=FALSE;fm.active=0;arrange();SetTimer(h,1,1500,NULL);
-        BOOL dark=!nova_light_theme;DwmSetWindowAttribute(h,20,&dark,sizeof(dark));return 0;}
+        nova_apply_window_chrome(h);return 0;}
     case WM_SIZE:arrange();return 0;
     case WM_SETCURSOR:
         if(LOWORD(lp)==HTCLIENT){POINT point;int split;GetCursorPos(&point);ScreenToClient(h,&point);int axis=hit_splitter(point,&split);if(axis){SetCursor(LoadCursorW(NULL,axis==1?IDC_SIZEWE:IDC_SIZENS));return TRUE;}}
@@ -1083,11 +1125,12 @@ static LRESULT CALLBACK manager_proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
         }
         if(LOWORD(wp)==C_FAVORITES){popup_favorites();return 0;}
         if(LOWORD(wp)==C_VIEW){view_menu();return 0;}
-        if(LOWORD(wp)==C_HELP){MessageBoxW(h,nova_text(L"SSH：点击工具栏的服务器按钮创建连接。远程标签使用 SFTP；命令按钮或地址栏命令会切换到终端执行。Ctrl+Shift+T 切换文件夹与终端；删除为永久删除。\n\n每个窗格独立浏览目录，可使用系统右键菜单、排序、拖放和缩略图。拖动窗格边界可调整大小。\n\nCtrl+L：目录/命令地址栏（支持环境变量）\n输入目录：在当前窗格切换\n输入命令：以当前目录为 cmd 工作目录执行\n> 命令：强制按命令执行\n命令按钮：主体执行默认命令，箭头选择或管理预设\nAlt+左 / 右：后退 / 前进\nAlt+上：上级目录\nCtrl+T / Ctrl+W：新建 / 关闭标签\nCtrl+Tab：下一个标签\n按住标签后拖动：调整当前窗格的标签顺序\nF6：下一个窗格\nF5：刷新\nCtrl+C / X / V：复制 / 剪切 / 粘贴\nF2：重命名    Delete：删除\nCtrl+Shift+N：新建文件夹\n\n每个窗格都提供剪切、粘贴、删除、新建文件夹和命令按钮。复制后点击目标窗格再粘贴；拖放行为和覆盖提示由 Windows 处理。\n目录标签、布局、窗格比例、收藏和命令预设在关闭后恢复。",L"SSH: use Servers in the toolbar to create a connection. Remote tabs use SFTP; the command button and address-bar commands open Terminal. Ctrl+Shift+T switches Files / Terminal. Remote deletion is permanent.\n\nEach pane browses independently and supports Windows context menus, sorting, drag and drop, and thumbnails. Drag a pane divider to resize it.\n\nCtrl+L: folder/command address bar (environment variables supported)\nEnter a folder: navigate the current pane\nEnter a command: run it with the current folder as the cmd working directory\n> command: force command mode\nCommand button: main area runs the default; arrow chooses or manages presets\nAlt+Left / Right: back / forward\nAlt+Up: parent folder\nCtrl+T / Ctrl+W: new / close tab\nCtrl+Tab: next tab\nPress and hold a tab, then drag: reorder tabs in the current pane\nF6: next pane\nF5: refresh\nCtrl+C / X / V: copy / cut / paste\nF2: rename    Delete: delete\nCtrl+Shift+N: new folder\n\nEach pane provides cut, paste, delete, new-folder, and command buttons. After copying, click the destination pane and paste. Windows handles drag-and-drop behavior and overwrite prompts.\nFolder tabs, layouts, pane proportions, favorites, and command presets are restored after closing."),nova_text(L"NOVA 文件管理",L"NOVA File Manager"),MB_OK);return 0;}
+        if(LOWORD(wp)==C_HELP){MessageBoxW(h,nova_text(L"常用快捷键：\nCtrl+L  地址/命令栏（> 前缀强制按命令执行）\nCtrl+T / Ctrl+W / Ctrl+Tab  新建 / 关闭 / 切换标签\nAlt+← / → / ↑  后退 / 前进 / 上级目录\nF5  刷新    F6  下一窗格    Ctrl+滚轮  缩放图标/终端\nCtrl+C / X / V  复制 / 剪切 / 粘贴    F2 / Delete  重命名 / 删除\nCtrl+Shift+N  新建文件夹    Ctrl+Shift+T  远程文件/终端切换\n\n提示：按住标签拖动可排序；拖动窗格边界可调比例；远程删除为永久删除。",L"Shortcuts:\nCtrl+L  Address / command bar (> forces command)\nCtrl+T / Ctrl+W / Ctrl+Tab  New / close / next tab\nAlt+Left / Right / Up  Back / forward / parent\nF5  Refresh    F6  Next pane    Ctrl+Wheel  Zoom icons/terminal\nCtrl+C / X / V  Copy / cut / paste    F2 / Delete  Rename / delete\nCtrl+Shift+N  New folder    Ctrl+Shift+T  Remote Files/Terminal\n\nTips: hold and drag tabs to reorder; drag dividers to resize; remote delete is permanent."),nova_text(L"快捷键与操作",L"Shortcuts & tips"),MB_OK);return 0;}
         command(&fm.panes[fm.active],LOWORD(wp));return 0;
     case WM_DRAWITEM:return draw_button((DRAWITEMSTRUCT*)lp);
     case WM_CTLCOLORSTATIC:SetTextColor((HDC)wp,nova_theme_muted());SetBkColor((HDC)wp,nova_theme_bg());return (LRESULT)fm.background;
-    case WM_PAINT:{PAINTSTRUCT ps;HDC dc=BeginPaint(h,&ps);RECT r;GetClientRect(h,&r);FillRect(dc,&r,fm.background);EndPaint(h,&ps);return 0;}
+    case WM_PAINT:{PAINTSTRUCT ps;HDC dc=BeginPaint(h,&ps);RECT r;GetClientRect(h,&r);FillRect(dc,&r,fm.background);
+        EndPaint(h,&ps);return 0;}
     case WM_ERASEBKGND:return 1;
     case WM_TIMER:if(wp==SAVE_TIMER){flush_session();return 0;}evict_views(GetTickCount64());if(IsWindowVisible(h)&&!IsIconic(GetAncestor(h,GA_ROOT)))update_status();return 0;
     case WM_SHOWWINDOW:if(wp)PostMessageW(h,WM_APP+42,0,0);return 0;
@@ -1097,7 +1140,7 @@ static LRESULT CALLBACK manager_proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
     case WM_DESTROY:
         fm.closing=TRUE;KillTimer(h,1);KillTimer(h,SAVE_TIMER);
         for(int i=0;i<4;i++){for(int j=0;j<fm.panes[i].count;j++)release_tab(fm.panes[i].items[j]);fm.panes[i].count=0;}
-        DeleteObject(fm.font);DeleteObject(fm.icon_font);DeleteObject(fm.background);DeleteObject(fm.panel);fm.window=NULL;return 0;
+        DeleteObject(fm.font);DeleteObject(fm.icon_font);DeleteObject(fm.background);DeleteObject(fm.panel);if(fm.input)DeleteObject(fm.input);fm.window=NULL;return 0;
     }return DefWindowProcW(h,msg,wp,lp);
 }
 HWND file_manager_open(HWND owner,const wchar_t *settings_directory){
@@ -1194,6 +1237,7 @@ BOOL file_manager_message(MSG *msg){
         else if(alt&&msg->wParam==VK_RIGHT)id=C_FORWARD;
         else if(alt&&msg->wParam==VK_UP)id=C_UP;
         else if(msg->hwnd==p->address&&msg->wParam==VK_RETURN)id=C_GO;
+        else if(msg->hwnd==p->address&&msg->wParam==VK_ESCAPE){if(t)SetWindowTextW(p->address,t->location);focus_view(t);return TRUE;}
         else if(msg->wParam==VK_F5)id=C_REFRESH;
         if(id){command(p,id);return TRUE;}
     }
@@ -1207,10 +1251,11 @@ void file_manager_hide(void){if(fm.window){cancel_splitter(FALSE);for(int i=0;i<
 void file_manager_update_visibility(void){if(fm.window)arrange();}
 void file_manager_appearance_changed(void){
     if(!fm.window)return;
-    HBRUSH next_bg=CreateSolidBrush(nova_theme_bg()),next_panel=CreateSolidBrush(nova_theme_panel());
+    HBRUSH next_bg=CreateSolidBrush(nova_theme_bg()),next_panel=CreateSolidBrush(nova_theme_panel()),next_input=CreateSolidBrush(nova_theme_input());
     HFONT next_font=nova_create_ui_font(fm.dpi?fm.dpi:96,14,FW_NORMAL),old_font=fm.font;
     if(next_bg){if(fm.background)DeleteObject(fm.background);fm.background=next_bg;}
     if(next_panel){if(fm.panel)DeleteObject(fm.panel);fm.panel=next_panel;}
+    if(next_input){if(fm.input)DeleteObject(fm.input);fm.input=next_input;}
     if(next_font)fm.font=next_font;
     if(fm.status&&fm.font)SendMessageW(fm.status,WM_SETFONT,(WPARAM)fm.font,FALSE);
     for(int i=0;i<MANAGER_TOOLBAR_COUNT;i++)if(fm.toolbar[i]&&fm.font)SendMessageW(fm.toolbar[i],WM_SETFONT,(WPARAM)fm.font,FALSE);
@@ -1224,7 +1269,7 @@ void file_manager_appearance_changed(void){
         }
     }
     if(fm.command_window){
-        BOOL dark=!nova_light_theme;DwmSetWindowAttribute(fm.command_window,20,&dark,sizeof(dark));
+        nova_apply_window_chrome(fm.command_window);
         HWND cmd_controls[]={fm.command_list,fm.command_name_label,fm.command_name,fm.command_text_label,fm.command_text,fm.command_new,fm.command_delete,fm.command_save,fm.command_default,fm.command_close};
         for(unsigned k=0;k<sizeof(cmd_controls)/sizeof(cmd_controls[0]);k++)if(cmd_controls[k]&&fm.font)SendMessageW(cmd_controls[k],WM_SETFONT,(WPARAM)fm.font,FALSE);
         if(fm.command_list)SetWindowTheme(fm.command_list,nova_light_theme?L"Explorer":L"DarkMode_Explorer",NULL);

@@ -447,6 +447,7 @@ int wmain(int argc,wchar_t **argv) {
         assert(SendDlgItemMessageW(app_dlg,AD_WS_ICON_SIZE,CB_GETCOUNT,0,0)>=1);
         assert(SendDlgItemMessageW(app_dlg,AD_FM_ICON_SIZE,CB_GETCOUNT,0,0)>=1);
         SendMessageW(app_dlg,WM_COMMAND,AD_RESET,0);
+        assert(!app_draft.light_theme&&SendDlgItemMessageW(app_dlg,AD_THEME,CB_GETCURSEL,0,0)==0);
         assert(!lstrcmpW(app_draft.font_family,NOVA_FONT_FAMILY_DEFAULT)&&app_draft.font_size==NOVA_UI_FONT_DEFAULT&&!app_draft.font_medium);
         assert(!lstrcmpW(app_draft.terminal_font_family,NOVA_TERM_FONT_FAMILY_DEFAULT)&&app_draft.terminal_font_size==NOVA_TERM_FONT_DEFAULT);
         assert(app_draft.workspace_icon_size==NOVA_WORKSPACE_ICON_DEFAULT&&app_draft.files_icon_size==NOVA_FILES_ICON_DEFAULT);
@@ -624,7 +625,9 @@ int wmain(int argc,wchar_t **argv) {
         SendMessageW(app_list,WM_LBUTTONUP,0,MAKELPARAM(point.x,point.y));
         assert(spaces[3].app_count==source_count&&spaces[0].app_count==old_count);
         assert(!hold_drag.armed&&!hold_drag.dragging);
-        SetWindowTextW(search_edit,L"filter");assert(!hold_drag.enabled);SetWindowTextW(search_edit,L"");assert(hold_drag.enabled);
+        RECT name_r,launch_r;GetWindowRect(name_edit,&name_r);GetWindowRect(launch_button,&launch_r);assert(name_r.right<=launch_r.left);
+        SetWindowTextW(search_edit,L"filter");assert(!hold_drag.enabled);
+        SendMessageW(search_edit,WM_KEYDOWN,VK_ESCAPE,0);assert(GetWindowTextLengthW(search_edit)==0&&hold_drag.enabled);
         active_space=1;assert(ensure_items(1));test_launch_count=0;int expected_launches=spaces[1].app_count;SendMessageW(window,WM_COMMAND,MAKEWPARAM(ID_SPACES,LBN_DBLCLK),(LPARAM)space_list);
         assert(test_launch_count==expected_launches&&!bulk_launch_running);
         puts("PASS native-threshold reorder, cross-workspace pointer drop, protected directory target, filter guard and one-shot bulk launch wiring (no apps launched)");

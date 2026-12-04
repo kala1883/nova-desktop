@@ -27,20 +27,25 @@ static void monitor_detail_refresh(void){
         InvalidateRect(monitor_detail,NULL,FALSE);
     }
 }
+static int monitor_detail_header_height(void){return px(max(38,nova_ui_scaled_size(15)+22));}
+static int monitor_detail_row_height(void){return px(max(25,nova_ui_scaled_size(12)+12));}
 static void monitor_detail_paint(HDC dc,RECT r,int kind){
-    HBRUSH fill=CreateSolidBrush(nova_theme_popup());if(fill){FillRect(dc,&r,fill);DeleteObject(fill);}
-    HBRUSH edge=CreateSolidBrush(nova_theme_border());if(edge){FrameRect(dc,&r,edge);DeleteObject(edge);}
+    nova_draw_rounded_box(dc,r,px(10),nova_theme_bg(),nova_theme_popup(),nova_theme_border(),TRUE);
     if(kind<0||kind>=MON_COUNT)return;
-    int w=r.right-r.left;
-    gauge_symbol(dc,px(20),px(20),kind,FALSE,nova_theme_monitor_color(kind));
-    text(dc,monitor_name(kind),box(px(39),px(7),w-px(51),px(26)),body_font,TEXT,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
-    RECT divider=box(px(12),px(38),w-px(24),px(1));
+    int w=r.right-r.left,header_h=monitor_detail_header_height(),row_h=monitor_detail_row_height();
+    COLORREF accent=nova_theme_monitor_color(kind);
+    nova_draw_accent_bar(dc,box(px(14),px(1),max(px(20),w-px(28)),px(2)),accent);
+    gauge_symbol(dc,px(20),header_h/2+px(1),kind,FALSE,accent);
+    text(dc,monitor_name(kind),box(px(39),px(6),w-px(51),header_h-px(12)),body_font,TEXT,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
+    RECT divider=box(px(12),header_h,w-px(24),px(1));
     HBRUSH rule=CreateSolidBrush(nova_theme_border());if(rule){FillRect(dc,&divider,rule);DeleteObject(rule);}
+    const wchar_t *na=nova_text(L"暂无数据",L"N/A");
     for(int a=0;a<monitor_attrs[kind];a++){
         wchar_t value[64];monitor_format(kind,a,value,64);
-        int top=px(43+a*25),split=w*55/100;
-        text(dc,monitor_attr(kind,a),box(px(12),top,split-px(16),px(23)),small_font,MUTED,DT_LEFT|DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
-        text(dc,value,box(split,top,w-split-px(12),px(23)),small_font,TEXT,DT_RIGHT|DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
+        int top=header_h+px(5)+a*row_h,split=w*55/100;
+        COLORREF val_color=wcscmp(value,na)==0?MUTED:TEXT;
+        text(dc,monitor_attr(kind,a),box(px(12),top,split-px(16),row_h-px(2)),small_font,MUTED,DT_LEFT|DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
+        text(dc,value,box(split,top,w-split-px(12),row_h-px(2)),small_font,val_color,DT_RIGHT|DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
     }
 }
 static LRESULT CALLBACK monitor_detail_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
@@ -75,7 +80,8 @@ static void monitor_detail_hover(HWND hwnd,POINT point){
     RECT client,cell,area;GetClientRect(hwnd,&client);GetClientRect(main_window,&area);
     if(!monitor_cell(index,client.right,client.bottom,&cell)){monitor_detail_hide();return;}
     POINT anchor={client.right,(cell.top+cell.bottom)/2};MapWindowPoints(hwnd,main_window,&anchor,1);
-    int width=px(244),height=px(53+25*monitor_attrs[kind]),left=anchor.x+px(8),top=anchor.y-height/2;
+    int header_h=monitor_detail_header_height(),row_h=monitor_detail_row_height();
+    int width=px(244+max(0,nova_ui_font_size()-NOVA_UI_FONT_DEFAULT)*10),height=header_h+px(15)+row_h*monitor_attrs[kind],left=anchor.x+px(8),top=anchor.y-height/2;
     if(left+width>area.right-px(4)||height>area.bottom-caption_height()-px(4)){monitor_detail_hide();return;}
     if(top<caption_height()+px(4))top=caption_height()+px(4);
     if(top+height>area.bottom-px(4))top=area.bottom-px(4)-height;

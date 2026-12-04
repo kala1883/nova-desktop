@@ -146,7 +146,7 @@ static LRESULT CALLBACK terminal_proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
     TerminalView *t=terminal_state(h);if(msg==WM_NCCREATE){TerminalCreation *creation=((CREATESTRUCTW*)lp)->lpCreateParams;t=creation->view;creation->adopted=TRUE;t->window=h;SetWindowLongPtrW(h,GWLP_USERDATA,(LONG_PTR)t);}if(!t)return DefWindowProcW(h,msg,wp,lp);
     switch(msg){
     case WM_CREATE:{HDC dc=GetDC(h);int dpi=GetDeviceCaps(dc,LOGPIXELSY);t->font=nova_create_terminal_font(dpi,FALSE);t->bold=nova_create_terminal_font(dpi,TRUE);
-        HFONT old=SelectObject(dc,t->font);TEXTMETRICW metrics;GetTextMetricsW(dc,&metrics);t->cw=max(1,metrics.tmAveCharWidth);t->ch=max(1,metrics.tmHeight);SelectObject(dc,old);ReleaseDC(h,dc);t->background=CreateSolidBrush(RGB(14,19,29));return 0;}
+        HFONT old=SelectObject(dc,t->font);TEXTMETRICW metrics;GetTextMetricsW(dc,&metrics);t->cw=max(1,metrics.tmAveCharWidth);t->ch=max(1,metrics.tmHeight);SelectObject(dc,old);ReleaseDC(h,dc);t->background=CreateSolidBrush(nova_theme_terminal_bg());return 0;}
     case WM_SIZE:terminal_measure(t);return 0;
     case WM_GETDLGCODE:return DLGC_WANTALLKEYS|DLGC_WANTCHARS;
     case WM_KEYDOWN:case WM_SYSKEYDOWN:if(terminal_key(t,wp))return 0;break;
@@ -172,7 +172,8 @@ HWND terminal_view_create(HWND parent,TerminalSend send,TerminalResize resize,vo
     TerminalView *t=calloc(1,sizeof(*t));if(!t)return NULL;t->send=send;t->resize=resize;t->context=context;t->columns=80;t->rows=24;t->cursor=t->input_enabled=TRUE;
     t->terminal=vterm_new(t->rows,t->columns);if(!t->terminal){free(t);return NULL;}vterm_set_utf8(t->terminal,1);t->state=vterm_obtain_state(t->terminal);t->screen=vterm_obtain_screen(t->terminal);
     vterm_output_set_callback(t->terminal,terminal_output,t);vterm_screen_set_callbacks(t->screen,&screen_callbacks,t);vterm_screen_enable_altscreen(t->screen,1);vterm_screen_set_damage_merge(t->screen,VTERM_DAMAGE_SCREEN);
-    VTermColor fg,bg;vterm_color_rgb(&fg,236,241,249);vterm_color_rgb(&bg,14,19,29);vterm_screen_set_default_colors(t->screen,&fg,&bg);vterm_screen_reset(t->screen,1);
+    COLORREF term_fg=nova_theme_terminal_fg(),term_bg=nova_theme_terminal_bg();
+    VTermColor fg,bg;vterm_color_rgb(&fg,GetRValue(term_fg),GetGValue(term_fg),GetBValue(term_fg));vterm_color_rgb(&bg,GetRValue(term_bg),GetGValue(term_bg),GetBValue(term_bg));vterm_screen_set_default_colors(t->screen,&fg,&bg);vterm_screen_reset(t->screen,1);
     WNDCLASSW wc={0};wc.lpfnWndProc=terminal_proc;wc.hInstance=GetModuleHandleW(NULL);wc.hCursor=LoadCursorW(NULL,IDC_IBEAM);wc.lpszClassName=TERMINAL_CLASS;
     if(!RegisterClassW(&wc)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS){vterm_free(t->terminal);free(t);return NULL;}
     TerminalCreation creation={t,FALSE};HWND window=CreateWindowExW(0,TERMINAL_CLASS,nova_text(L"SSH 交互终端",L"SSH interactive terminal"),WS_CHILD|WS_TABSTOP|WS_VSCROLL|WS_BORDER,0,0,640,400,parent,NULL,wc.hInstance,&creation);
