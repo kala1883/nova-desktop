@@ -57,10 +57,23 @@ static BOOL validate_number(const wchar_t *scope,const wchar_t *section,const wc
     }
     sqlite3_finalize(s);return ok;
 }
+static BOOL validate_font_name(const wchar_t *key){
+    sqlite3_stmt *s=prepare("SELECT value FROM settings WHERE scope='app' AND section='Nova' AND key=?");if(!s)return FALSE;
+    bind_text(s,1,key);int rc=sqlite3_step(s);BOOL ok=rc==SQLITE_DONE;
+    if(rc==SQLITE_ROW){
+        const wchar_t *text=sqlite3_column_text16(s,0);int bytes=sqlite3_column_bytes16(s,0);
+        ok=text&&bytes>=0&&bytes<32*(int)sizeof(wchar_t)&&wcslen(text)==(size_t)bytes/sizeof(wchar_t);
+        for(int i=0;ok&&text[i];i++)if((unsigned)text[i]<0x20)ok=FALSE;
+    }
+    sqlite3_finalize(s);return ok;
+}
 static BOOL validate_preferences(void){
-    const wchar_t *flags[]={L"AlwaysOnTop",L"DesktopMode",L"Language",L"SidebarCollapsed"};
+    const wchar_t *flags[]={L"AlwaysOnTop",L"DesktopMode",L"Language",L"SidebarCollapsed",L"LightTheme",L"FontMedium"};
     for(unsigned i=0;i<sizeof(flags)/sizeof(flags[0]);i++)if(!validate_number(L"app",L"Nova",flags[i],0,1))return FALSE;
     if(!validate_number(L"app",L"Nova",L"Active",0,MAX_WORKSPACES-1))return FALSE;
+    if(!validate_number(L"app",L"Nova",L"FontSize",12,22)||!validate_number(L"app",L"Nova",L"TerminalFontSize",10,24))return FALSE;
+    if(!validate_number(L"app",L"Nova",L"WorkspaceIconSize",24,96)||!validate_number(L"app",L"Nova",L"FilesIconSize",16,128))return FALSE;
+    if(!validate_font_name(L"FontFamily")||!validate_font_name(L"TerminalFontFamily"))return FALSE;
     if(!validate_number(L"files",L"Manager",L"Layout",0,11)||!validate_number(L"files",L"Manager",L"NavigationTree",0,1)||
        !validate_number(L"files",L"Manager",L"Migrated",0,1)||!validate_number(L"files",L"Manager",L"FavoriteCount",0,32))return FALSE;
     for(int i=0;i<4;i++){

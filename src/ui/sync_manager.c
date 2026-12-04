@@ -27,6 +27,7 @@
 #include "../platform/ssh_credentials.h"
 #include "../../third_party/sqlite/sqlite3.h"
 #include "../i18n.h"
+#include "../theme.h"
 
 #define SYNC_CLASS L"NovaSyncManager"
 #define PROGRESS_MESSAGE (WM_APP+115)
@@ -126,7 +127,7 @@ static void text(const wchar_t *s){lstrcpynW(summary,s,2048);
 static HWND control(const wchar_t *cls,const wchar_t *name,DWORD style,int id){
     HWND h=CreateWindowExW(0,cls,name,WS_CHILD|WS_VISIBLE|style,0,0,0,0,window,(HMENU)(INT_PTR)id,GetModuleHandleW(NULL),NULL);
     SendMessageW(h,WM_SETFONT,(WPARAM)font,TRUE);
-    SetWindowTheme(h,L"DarkMode_Explorer",NULL);
+    SetWindowTheme(h,nova_light_theme?L"Explorer":L"DarkMode_Explorer",NULL);
     return h;
 }
 static void move(HWND h,int x,int y,int w,int height){MoveWindow(h,px(x),px(y),max(0,px(w)),max(0,px(height)),TRUE);
@@ -156,12 +157,15 @@ static LRESULT CALLBACK tab_paint(HWND h,UINT message,WPARAM wp,LPARAM lp,UINT_P
         FillRect(dc,&client,background);
         HFONT old=SelectObject(dc,font);
         SetBkMode(dc,TRANSPARENT);
-        SetTextColor(dc,RGB(236,241,249));
+        int cur=TabCtrl_GetCurSel(h);
         for(int i=0;i<TabCtrl_GetItemCount(h);i++){RECT area;
             TabCtrl_GetItemRect(h,i,&area);
-            HBRUSH brush=CreateSolidBrush(TabCtrl_GetCurSel(h)==i?RGB(53,77,122):RGB(22,29,42));
+            BOOL sel=cur==i;
+            HBRUSH brush=CreateSolidBrush(sel?nova_theme_accent():nova_theme_button());
             FillRect(dc,&area,brush);
             DeleteObject(brush);
+            if(nova_light_theme&&!sel){HBRUSH edge=CreateSolidBrush(nova_theme_border());if(edge){FrameRect(dc,&area,edge);DeleteObject(edge);}}
+            SetTextColor(dc,sel?nova_theme_primary_text():nova_theme_tab_inactive_text());
             wchar_t name[80];
             TCITEMW item={0};
             item.mask=TCIF_TEXT;
@@ -169,7 +173,7 @@ static LRESULT CALLBACK tab_paint(HWND h,UINT message,WPARAM wp,LPARAM lp,UINT_P
             item.cchTextMax=80;
             TabCtrl_GetItem(h,i,&item);
             DrawTextW(dc,name,-1,&area,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
-            if(GetFocus()==h&&TabCtrl_GetCurSel(h)==i){InflateRect(&area,-3,-3);
+            if(GetFocus()==h&&sel){InflateRect(&area,-3,-3);
                 DrawFocusRect(dc,&area);
                 }}
         SelectObject(dc,old);
@@ -182,9 +186,9 @@ static LRESULT CALLBACK tab_paint(HWND h,UINT message,WPARAM wp,LPARAM lp,UINT_P
 static HWND table(int id){HWND h=control(WC_LISTVIEWW,L"",WS_TABSTOP|WS_BORDER|LVS_REPORT|LVS_SINGLESEL|LVS_SHOWSELALWAYS,id);
     ListView_SetExtendedListViewStyle(h,LVS_EX_FULLROWSELECT|LVS_EX_DOUBLEBUFFER|LVS_EX_LABELTIP);
     SetWindowSubclass(h,list_notifications,1,0);
-    ListView_SetBkColor(h,RGB(22,29,42));
-    ListView_SetTextBkColor(h,RGB(22,29,42));
-    ListView_SetTextColor(h,RGB(236,241,249));
+    ListView_SetBkColor(h,nova_theme_panel());
+    ListView_SetTextBkColor(h,nova_theme_panel());
+    ListView_SetTextColor(h,nova_theme_text());
     return h;
     }
 static void row(HWND list,int index,const wchar_t *name){LVITEMW item={0};
@@ -1425,10 +1429,10 @@ static LRESULT CALLBACK window_proc(HWND h,UINT message,WPARAM wp,LPARAM lp){
             HDC dc=GetDC(h);
             dpi=GetDeviceCaps(dc,LOGPIXELSX);
             ReleaseDC(h,dc);
-            font=CreateFontW(-px(14),0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");
-            title_font=CreateFontW(-px(20),0,0,0,FW_SEMIBOLD,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");
-            background=CreateSolidBrush(RGB(14,19,29));
-            panel=CreateSolidBrush(RGB(22,29,42));
+            font=nova_create_ui_font(dpi,14,FW_NORMAL);
+            title_font=nova_create_ui_font(dpi,20,FW_SEMIBOLD);
+            background=CreateSolidBrush(nova_theme_bg());
+            panel=CreateSolidBrush(nova_theme_panel());
         tab=control(WC_TABCONTROLW,L"",WS_TABSTOP|TCS_OWNERDRAWFIXED|TCS_FIXEDWIDTH,C_TAB);
             SetWindowSubclass(tab,tab_paint,1,0);
             SendMessageW(tab,TCM_SETITEMSIZE,0,MAKELPARAM(px(168),px(28)));
@@ -1503,8 +1507,8 @@ static LRESULT CALLBACK window_proc(HWND h,UINT message,WPARAM wp,LPARAM lp){
             progress=control(PROGRESS_CLASSW,L"",PBS_SMOOTH,C_PROGRESS);
             SendMessageW(progress,PBM_SETRANGE,0,MAKELPARAM(0,100));
             SetWindowTheme(progress,L"",L"");
-            SendMessageW(progress,PBM_SETBKCOLOR,0,RGB(22,29,42));
-            SendMessageW(progress,PBM_SETBARCOLOR,0,RGB(90,125,190));
+            SendMessageW(progress,PBM_SETBKCOLOR,0,nova_theme_panel());
+            SendMessageW(progress,PBM_SETBARCOLOR,0,nova_theme_accent());
             status_text=control(L"STATIC",L"",0,6300);
             button(C_CLOSE,L"");
         SendMessageW(name_edit,EM_SETLIMITTEXT,100,0);
@@ -1513,7 +1517,7 @@ static LRESULT CALLBACK window_proc(HWND h,UINT message,WPARAM wp,LPARAM lp){
             SendMessageW(filter_edit,EM_SETLIMITTEXT,SYNC_FILTER_CAP-1,0);
             SendMessageW(project_edit,EM_SETLIMITTEXT,SYNC_PATH_CAP-1,0);
             SendMessageW(broker_edit,EM_SETLIMITTEXT,SYNC_PATH_CAP-1,0);
-        BOOL dark=TRUE;
+        BOOL dark=!nova_light_theme;
             DwmSetWindowAttribute(h,20,&dark,sizeof(dark));
             localize();
             pending_server();
@@ -1541,8 +1545,9 @@ static LRESULT CALLBACK window_proc(HWND h,UINT message,WPARAM wp,LPARAM lp){
         for(int i=0;i<5;i++){
             if(n->hwndFrom==lists[i]&&n->code==NM_CUSTOMDRAW){NMLVCUSTOMDRAW *d=(NMLVCUSTOMDRAW*)lp;
                     if(d->nmcd.dwDrawStage==CDDS_PREPAINT)return CDRF_NOTIFYITEMDRAW;
-                    if(d->nmcd.dwDrawStage==CDDS_ITEMPREPAINT){d->clrText=RGB(236,241,249);
-                        d->clrTextBk=ListView_GetItemState(lists[i],(int)d->nmcd.dwItemSpec,LVIS_SELECTED)?RGB(53,77,122):RGB(22,29,42);
+                    if(d->nmcd.dwDrawStage==CDDS_ITEMPREPAINT){BOOL sel=ListView_GetItemState(lists[i],(int)d->nmcd.dwItemSpec,LVIS_SELECTED)!=0;
+                        d->clrText=sel?nova_theme_primary_text():nova_theme_text();
+                        d->clrTextBk=sel?nova_theme_accent():nova_theme_panel();
                         d->nmcd.uItemState&=~CDIS_SELECTED;
                         return CDRF_NEWFONT;
                         }}
@@ -1558,7 +1563,7 @@ static LRESULT CALLBACK window_proc(HWND h,UINT message,WPARAM wp,LPARAM lp){
                         RECT area=d->rc;
                         area.left+=px(8);
                         SetBkMode(d->hdc,TRANSPARENT);
-                        SetTextColor(d->hdc,RGB(236,241,249));
+                        SetTextColor(d->hdc,nova_theme_text());
                         HFONT old=SelectObject(d->hdc,font);
                         DrawTextW(d->hdc,label,-1,&area,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX);
                         SelectObject(d->hdc,old);
@@ -1744,12 +1749,14 @@ static LRESULT CALLBACK window_proc(HWND h,UINT message,WPARAM wp,LPARAM lp){
             else break;
         BOOL primary=d->CtlID==C_SYNC_ALL||d->CtlID==C_DEPLOY||d->CtlID==C_REGISTER||d->CtlID==C_SAVE;
         if((d->CtlID==C_MY_FOLDERS&&!catalog_mode)||(d->CtlID==C_CATALOG&&catalog_mode)||(d->CtlID==C_FILES_VIEW&&!devices_mode&&!catalog_mode)||(d->CtlID==C_DEVICES_VIEW&&(devices_mode||catalog_mode)))selected_state=TRUE;
-        COLORREF color=selected_state?RGB(53,77,122):primary&&!(d->itemState&ODS_DISABLED)?RGB(42,96,175):RGB(25,34,49);
+        BOOL disabled=(d->itemState&ODS_DISABLED)!=0;
+        COLORREF color=selected_state?nova_theme_accent():disabled?nova_theme_button_disabled():primary?nova_theme_accent_hot():nova_theme_button();
             HBRUSH brush=CreateSolidBrush(color);
             FillRect(d->hDC,&d->rcItem,brush);
             DeleteObject(brush);
+            if(nova_light_theme&&!selected_state&&!(primary&&!disabled)){HBRUSH edge=CreateSolidBrush(nova_theme_border());if(edge){FrameRect(d->hDC,&d->rcItem,edge);DeleteObject(edge);}}
         SetBkMode(d->hDC,TRANSPARENT);
-            SetTextColor(d->hDC,(d->itemState&ODS_DISABLED)?RGB(105,117,136):RGB(236,241,249));
+            SetTextColor(d->hDC,disabled?nova_theme_disabled():(selected_state||primary)?nova_theme_primary_text():nova_theme_text());
             HFONT old=SelectObject(d->hDC,font);
             RECT area=d->rcItem;
             DrawTextW(d->hDC,label,-1,&area,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
@@ -1758,9 +1765,9 @@ static LRESULT CALLBACK window_proc(HWND h,UINT message,WPARAM wp,LPARAM lp){
                 }SelectObject(d->hDC,old);
             return TRUE;
     }
-    case WM_CTLCOLORSTATIC:SetTextColor((HDC)wp,RGB(236,241,249));SetBkMode((HDC)wp,TRANSPARENT);return (LRESULT)background;
-    case WM_CTLCOLORBTN:case WM_CTLCOLOREDIT:case WM_CTLCOLORLISTBOX:SetTextColor((HDC)wp,RGB(236,241,249));
-        SetBkColor((HDC)wp,RGB(22,29,42));
+    case WM_CTLCOLORSTATIC:SetTextColor((HDC)wp,nova_theme_text());SetBkMode((HDC)wp,TRANSPARENT);return (LRESULT)background;
+    case WM_CTLCOLORBTN:case WM_CTLCOLOREDIT:case WM_CTLCOLORLISTBOX:SetTextColor((HDC)wp,nova_theme_text());
+        SetBkColor((HDC)wp,nova_theme_panel());
         return (LRESULT)panel;
     case WM_ERASEBKGND:{RECT r;
             GetClientRect(h,&r);
@@ -1857,6 +1864,38 @@ void sync_manager_language_changed(void){
     for(int i=0;i<ListView_GetItemCount(history)&&i<24;i++){ListView_SetItemText(history,i,4,(LPWSTR)(history_codes[i]==SYNC_OK?nova_text(L"完成",L"Completed"):failure_name(history_codes[i])));ListView_SetItemText(history,i,5,(LPWSTR)action_name(history_actions[i]));}
     if(job)PostMessageW(window,PROGRESS_MESSAGE,0,0);
     else text(nova_text(L"就绪",L"Ready"));
+}
+static BOOL CALLBACK sync_child_appearance(HWND child,LPARAM f){
+    if(f)SendMessageW(child,WM_SETFONT,(WPARAM)f,FALSE);
+    if(child!=progress)SetWindowTheme(child,nova_light_theme?L"Explorer":L"DarkMode_Explorer",NULL);
+    return TRUE;
+}
+void sync_manager_appearance_changed(void){
+    if(!window)return;
+    HBRUSH next_bg=CreateSolidBrush(nova_theme_bg()),next_panel=CreateSolidBrush(nova_theme_panel());
+    if(next_bg){if(background)DeleteObject(background);background=next_bg;}
+    if(next_panel){if(panel)DeleteObject(panel);panel=next_panel;}
+    HFONT next_font=nova_create_ui_font(dpi,14,FW_NORMAL),next_title=nova_create_ui_font(dpi,20,FW_SEMIBOLD);
+    HFONT old_font=font,old_title=title_font;
+    if(next_font)font=next_font;
+    if(next_title)title_font=next_title;
+    EnumChildWindows(window,sync_child_appearance,(LPARAM)font);
+    if(heading&&title_font)SendMessageW(heading,WM_SETFONT,(WPARAM)title_font,FALSE);
+    HWND lists[]={devices,pairs,history,changes,participants};
+    for(int i=0;i<5;i++)if(lists[i]){
+        ListView_SetBkColor(lists[i],nova_theme_panel());
+        ListView_SetTextBkColor(lists[i],nova_theme_panel());
+        ListView_SetTextColor(lists[i],nova_theme_text());
+    }
+    if(progress){
+        SendMessageW(progress,PBM_SETBKCOLOR,0,nova_theme_panel());
+        SendMessageW(progress,PBM_SETBARCOLOR,0,nova_theme_accent());
+    }
+    if(old_font&&old_font!=font)DeleteObject(old_font);
+    if(old_title&&old_title!=title_font)DeleteObject(old_title);
+    BOOL dark=!nova_light_theme;DwmSetWindowAttribute(window,20,&dark,sizeof(dark));
+    layout();
+    RedrawWindow(window,NULL,NULL,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN|RDW_UPDATENOW);
 }
 void sync_manager_shutdown(void){
     shutting_down=TRUE;

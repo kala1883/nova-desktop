@@ -22,6 +22,7 @@
 #include "../platform/app_log.h"
 #include "../platform/ssh_credentials.h"
 #include "../i18n.h"
+#include "../theme.h"
 
 #define VIEW_CLASS L"NovaSshView"
 #define DONE (WM_APP+80)
@@ -32,7 +33,8 @@ enum { S_LIST=5100,S_NAME,S_HOST,S_PORT,S_USER,S_DIR,S_KEY,S_SECRET,S_NEW,S_SAVE
 enum { V_CONNECT=5200,V_DISCONNECT,V_UPLOAD,V_DOWNLOAD,V_CANCEL,V_LIST=5208,V_STATUS,V_FILES,V_TERMINAL };
 enum { J_CONNECT=1,J_LIST,J_MKDIR,J_RENAME,J_DELETE,J_UPLOAD,J_DOWNLOAD,J_COPY,J_MOVE,J_TERMINAL };
 typedef struct EmptyDialog { DLGTEMPLATE dialog; WORD menu,window_class,title; } EmptyDialog;
-static int dpi_scale(int value){HDC dc=GetDC(NULL);int dpi=dc?GetDeviceCaps(dc,LOGPIXELSX):96;if(dc)ReleaseDC(NULL,dc);return MulDiv(value,dpi,96);}
+static int ssh_dpi(void){HDC dc=GetDC(NULL);int dpi=dc?GetDeviceCaps(dc,LOGPIXELSX):96;if(dc)ReleaseDC(NULL,dc);return dpi;}
+static int dpi_scale(int value){return MulDiv(value,ssh_dpi(),96);}
 static HWND ssh_hot_button;
 static LRESULT CALLBACK ssh_button_proc(HWND h,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR data){
     (void)id;(void)data;if(msg==WM_MOUSEMOVE&&ssh_hot_button!=h){if(ssh_hot_button)InvalidateRect(ssh_hot_button,NULL,TRUE);ssh_hot_button=h;TRACKMOUSEEVENT track={sizeof(track),TME_LEAVE,h,0};TrackMouseEvent(&track);InvalidateRect(h,NULL,TRUE);}
@@ -41,18 +43,22 @@ static LRESULT CALLBACK ssh_button_proc(HWND h,UINT msg,WPARAM wp,LPARAM lp,UINT
     return DefSubclassProc(h,msg,wp,lp);
 }
 static LRESULT draw_ssh_button(DRAWITEMSTRUCT *draw){
-    COLORREF color=((draw->itemState&ODS_SELECTED)||GetPropW(draw->hwndItem,L"NovaSelected"))?RGB(53,77,122):ssh_hot_button==draw->hwndItem?RGB(43,57,78):RGB(25,34,49);HBRUSH brush=CreateSolidBrush(color);FillRect(draw->hDC,&draw->rcItem,brush);DeleteObject(brush);
-    SetBkMode(draw->hDC,TRANSPARENT);SetTextColor(draw->hDC,(draw->itemState&ODS_DISABLED)?RGB(105,117,136):RGB(236,241,249));HFONT font=(HFONT)SendMessageW(draw->hwndItem,WM_GETFONT,0,0),old=SelectObject(draw->hDC,font);wchar_t text[128];GetWindowTextW(draw->hwndItem,text,128);RECT r=draw->rcItem;DrawTextW(draw->hDC,text,-1,&r,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);if(draw->itemState&ODS_FOCUS){InflateRect(&r,-3,-3);DrawFocusRect(draw->hDC,&r);}SelectObject(draw->hDC,old);return TRUE;
+    BOOL selected=(draw->itemState&ODS_SELECTED)||GetPropW(draw->hwndItem,L"NovaSelected")!=NULL;
+    BOOL disabled=(draw->itemState&ODS_DISABLED)!=0;
+    COLORREF color=selected?nova_theme_accent():disabled?nova_theme_button_disabled():ssh_hot_button==draw->hwndItem?nova_theme_hover():nova_theme_button();
+    HBRUSH brush=CreateSolidBrush(color);FillRect(draw->hDC,&draw->rcItem,brush);DeleteObject(brush);
+    if(nova_light_theme&&!selected){HBRUSH edge=CreateSolidBrush(nova_theme_border());if(edge){FrameRect(draw->hDC,&draw->rcItem,edge);DeleteObject(edge);}}
+    SetBkMode(draw->hDC,TRANSPARENT);SetTextColor(draw->hDC,disabled?nova_theme_disabled():selected?nova_theme_primary_text():nova_theme_text());HFONT font=(HFONT)SendMessageW(draw->hwndItem,WM_GETFONT,0,0),old=SelectObject(draw->hDC,font);wchar_t text[128];GetWindowTextW(draw->hwndItem,text,128);RECT r=draw->rcItem;DrawTextW(draw->hDC,text,-1,&r,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);if(draw->itemState&ODS_FOCUS){InflateRect(&r,-3,-3);DrawFocusRect(draw->hDC,&r);}SelectObject(draw->hDC,old);return TRUE;
 }
 static HWND control(HWND parent,const wchar_t *cls,const wchar_t *name,DWORD style,int id,int x,int y,int w,int h,HFONT font){
     if(!lstrcmpW(cls,L"BUTTON"))style=(style&~BS_TYPEMASK)|BS_OWNERDRAW;
     HWND window=CreateWindowExW(0,cls,name,WS_CHILD|WS_VISIBLE|style,dpi_scale(x),dpi_scale(y),dpi_scale(w),dpi_scale(h),parent,(HMENU)(INT_PTR)id,GetModuleHandleW(NULL),NULL);
-    SendMessageW(window,WM_SETFONT,(WPARAM)font,TRUE);SetWindowTheme(window,L"DarkMode_Explorer",NULL);if(!lstrcmpW(cls,L"BUTTON"))SetWindowSubclass(window,ssh_button_proc,1,0);return window;
+    SendMessageW(window,WM_SETFONT,(WPARAM)font,TRUE);SetWindowTheme(window,nova_light_theme?L"Explorer":L"DarkMode_Explorer",NULL);if(!lstrcmpW(cls,L"BUTTON"))SetWindowSubclass(window,ssh_button_proc,1,0);return window;
 }
 static void center_dialog(HWND h,int width,int height){
     RECT area;SystemParametersInfoW(SPI_GETWORKAREA,0,&area,0);width=min(dpi_scale(width),area.right-area.left);height=min(dpi_scale(height),area.bottom-area.top);
     SetWindowPos(h,NULL,area.left+(area.right-area.left-width)/2,area.top+(area.bottom-area.top-height)/2,width,height,SWP_NOZORDER);
-    BOOL dark=TRUE;DwmSetWindowAttribute(h,20,&dark,sizeof(dark));
+    BOOL dark=!nova_light_theme;DwmSetWindowAttribute(h,20,&dark,sizeof(dark));
 }
 typedef struct ServerDialog {
     SshServers servers;SshLogin *out;int selected;BOOL fixed,loading_fields,loaded_login;
@@ -120,7 +126,7 @@ static BOOL save_server(HWND h,ServerDialog *d){
 static INT_PTR CALLBACK server_proc(HWND h,UINT message,WPARAM wp,LPARAM lp){
     ServerDialog *d=(ServerDialog*)GetWindowLongPtrW(h,DWLP_USER);
     if(message==WM_INITDIALOG){d=(ServerDialog*)lp;SetWindowLongPtrW(h,DWLP_USER,(LONG_PTR)d);center_dialog(h,800,594);SetWindowTextW(h,nova_text(L"服务器管理 · SSH / SFTP",L"Servers · SSH / SFTP"));
-        d->brush=CreateSolidBrush(RGB(22,29,42));d->font=CreateFontW(-dpi_scale(14),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");
+        d->brush=CreateSolidBrush(nova_theme_panel());d->font=nova_create_ui_font(ssh_dpi(),14,FW_NORMAL);
         control(h,L"LISTBOX",nova_text(L"已保存服务器",L"Saved servers"),WS_TABSTOP|WS_BORDER|WS_VSCROLL|LBS_NOTIFY,S_LIST,16,18,192,414,d->font);
         control(h,L"BUTTON",nova_text(L"新建",L"New"),WS_TABSTOP,S_NEW,16,446,90,32,d->font);control(h,L"BUTTON",nova_text(L"移除",L"Remove"),WS_TABSTOP,S_REMOVE,116,446,92,32,d->font);
         const int ids[]={S_NAME,S_HOST,S_PORT,S_USER,S_DIR,S_KEY,S_SECRET};const wchar_t *labels[]={nova_text(L"名称",L"Name"),nova_text(L"主机",L"Host"),nova_text(L"端口",L"Port"),nova_text(L"用户名",L"Username"),nova_text(L"初始目录",L"Initial directory"),nova_text(L"私钥文件（不选 .pub；留空用密码）",L"Private key (not .pub; empty: password)"),nova_text(L"密码 / 私钥口令（本机保存）",L"Password / key passphrase (saved locally)")};
@@ -157,7 +163,7 @@ static INT_PTR CALLBACK server_proc(HWND h,UINT message,WPARAM wp,LPARAM lp){
         case IDCANCEL:EndDialog(h,IDCANCEL);return TRUE;
         }break;
     case WM_CTLCOLORDLG:return (INT_PTR)d->brush;
-    case WM_CTLCOLORSTATIC:case WM_CTLCOLOREDIT:case WM_CTLCOLORLISTBOX:SetTextColor((HDC)wp,RGB(236,241,249));SetBkColor((HDC)wp,RGB(22,29,42));return (INT_PTR)d->brush;
+    case WM_CTLCOLORSTATIC:case WM_CTLCOLOREDIT:case WM_CTLCOLORLISTBOX:SetTextColor((HDC)wp,nova_theme_text());SetBkColor((HDC)wp,nova_theme_panel());return (INT_PTR)d->brush;
     case WM_CLOSE:EndDialog(h,IDCANCEL);return TRUE;
     }
     return FALSE;
@@ -190,17 +196,17 @@ BOOL ssh_pick_server(HWND owner,HWND anchor,SshLogin *login){
     if(!id)return FALSE;
     return ssh_choose_server(owner,server_id,login);
 }
-typedef struct TextDialog { const wchar_t *title; wchar_t *text; int cap;HBRUSH brush; } TextDialog;
+typedef struct TextDialog { const wchar_t *title; wchar_t *text; int cap;HBRUSH brush;HFONT font; } TextDialog;
 static INT_PTR CALLBACK text_proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
     TextDialog *d=(TextDialog*)GetWindowLongPtrW(h,DWLP_USER);
-    if(msg==WM_INITDIALOG){d=(TextDialog*)lp;SetWindowLongPtrW(h,DWLP_USER,(LONG_PTR)d);center_dialog(h,490,160);SetWindowTextW(h,d->title);HFONT font=GetStockObject(DEFAULT_GUI_FONT);control(h,L"STATIC",nova_text(L"名称",L"Name"),0,99,16,2,440,18,font);HWND edit=control(h,L"EDIT",d->text,WS_TABSTOP|WS_BORDER|ES_AUTOHSCROLL,100,16,22,440,30,font);SendMessageW(edit,EM_SETLIMITTEXT,d->cap-1,0);control(h,L"BUTTON",nova_text(L"确定",L"OK"),WS_TABSTOP|BS_DEFPUSHBUTTON,IDOK,260,65,92,30,font);control(h,L"BUTTON",nova_text(L"取消",L"Cancel"),WS_TABSTOP,IDCANCEL,364,65,92,30,font);SetFocus(edit);SendMessageW(edit,EM_SETSEL,0,-1);return FALSE;}
+    if(msg==WM_INITDIALOG){d=(TextDialog*)lp;SetWindowLongPtrW(h,DWLP_USER,(LONG_PTR)d);center_dialog(h,490,160);SetWindowTextW(h,d->title);HFONT font=d->font?d->font:GetStockObject(DEFAULT_GUI_FONT);control(h,L"STATIC",nova_text(L"名称",L"Name"),0,99,16,2,440,18,font);HWND edit=control(h,L"EDIT",d->text,WS_TABSTOP|WS_BORDER|ES_AUTOHSCROLL,100,16,22,440,30,font);SendMessageW(edit,EM_SETLIMITTEXT,d->cap-1,0);control(h,L"BUTTON",nova_text(L"确定",L"OK"),WS_TABSTOP|BS_DEFPUSHBUTTON,IDOK,260,65,92,30,font);control(h,L"BUTTON",nova_text(L"取消",L"Cancel"),WS_TABSTOP,IDCANCEL,364,65,92,30,font);SetFocus(edit);SendMessageW(edit,EM_SETSEL,0,-1);return FALSE;}
     if(msg==WM_COMMAND&&LOWORD(wp)==IDOK){GetDlgItemTextW(h,100,d->text,d->cap);EndDialog(h,IDOK);return TRUE;}
     if(msg==WM_DRAWITEM)return draw_ssh_button((DRAWITEMSTRUCT*)lp);
     if(msg==WM_CTLCOLORDLG)return (INT_PTR)d->brush;
-    if(msg==WM_CTLCOLOREDIT||msg==WM_CTLCOLORSTATIC){SetTextColor((HDC)wp,RGB(236,241,249));SetBkColor((HDC)wp,RGB(22,29,42));return (INT_PTR)d->brush;}
+    if(msg==WM_CTLCOLOREDIT||msg==WM_CTLCOLORSTATIC){SetTextColor((HDC)wp,nova_theme_text());SetBkColor((HDC)wp,nova_theme_panel());return (INT_PTR)d->brush;}
     if(msg==WM_CLOSE||(msg==WM_COMMAND&&LOWORD(wp)==IDCANCEL)){EndDialog(h,IDCANCEL);return TRUE;}return FALSE;
 }
-static BOOL ask_text(HWND owner,const wchar_t *title,wchar_t *text,int cap){TextDialog data={title,text,cap,NULL};data.brush=CreateSolidBrush(RGB(22,29,42));EmptyDialog empty={0};empty.dialog.style=WS_POPUP|WS_CAPTION|WS_SYSMENU|DS_MODALFRAME;empty.dialog.cx=280;empty.dialog.cy=90;INT_PTR result=DialogBoxIndirectParamW(GetModuleHandleW(NULL),&empty.dialog,GetAncestor(owner,GA_ROOT),text_proc,(LPARAM)&data);DeleteObject(data.brush);return result==IDOK;}
+static BOOL ask_text(HWND owner,const wchar_t *title,wchar_t *text,int cap){TextDialog data={title,text,cap,NULL,NULL};data.brush=CreateSolidBrush(nova_theme_panel());data.font=nova_create_ui_font(ssh_dpi(),14,FW_NORMAL);EmptyDialog empty={0};empty.dialog.style=WS_POPUP|WS_CAPTION|WS_SYSMENU|DS_MODALFRAME;empty.dialog.cx=280;empty.dialog.cy=90;INT_PTR result=DialogBoxIndirectParamW(GetModuleHandleW(NULL),&empty.dialog,GetAncestor(owner,GA_ROOT),text_proc,(LPARAM)&data);if(data.font)DeleteObject(data.font);DeleteObject(data.brush);return result==IDOK;}
 
 typedef struct RemoteView {
     HWND window,list,status,buttons[6];HFONT font;HBRUSH brush;
@@ -446,12 +452,12 @@ static LRESULT CALLBACK remote_proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
     switch(msg){
     case WM_DRAWITEM:return draw_ssh_button((DRAWITEMSTRUCT*)lp);
     case WM_CREATE:{
-        v->brush=CreateSolidBrush(RGB(22,29,42));const int ids[]={V_CONNECT,V_DISCONNECT,V_UPLOAD,V_DOWNLOAD,V_CANCEL,SSH_REFRESH};const wchar_t *names[]={nova_text(L"连接",L"Connect"),nova_text(L"断开",L"Disconnect"),nova_text(L"上传",L"Upload"),nova_text(L"下载",L"Download"),nova_text(L"取消",L"Cancel"),nova_text(L"刷新",L"Refresh")};
+        v->brush=CreateSolidBrush(nova_theme_panel());const int ids[]={V_CONNECT,V_DISCONNECT,V_UPLOAD,V_DOWNLOAD,V_CANCEL,SSH_REFRESH};const wchar_t *names[]={nova_text(L"连接",L"Connect"),nova_text(L"断开",L"Disconnect"),nova_text(L"上传",L"Upload"),nova_text(L"下载",L"Download"),nova_text(L"取消",L"Cancel"),nova_text(L"刷新",L"Refresh")};
         for(int i=0;i<6;i++)v->buttons[i]=control(h,L"BUTTON",names[i],WS_TABSTOP,ids[i],0,0,1,1,v->font);
         v->modes[0]=control(h,L"BUTTON",nova_text(L"文件夹",L"Files"),WS_TABSTOP,V_FILES,0,0,1,1,v->font);
         v->modes[1]=control(h,L"BUTTON",nova_text(L"终端",L"Terminal"),WS_TABSTOP,V_TERMINAL,0,0,1,1,v->font);SetPropW(v->modes[0],L"NovaSelected",(HANDLE)1);
         v->terminal=terminal_view_create(h,terminal_send,terminal_resize,v);EnableWindow(v->modes[1],v->terminal!=NULL);
-        v->list=control(h,WC_LISTVIEWW,nova_text(L"远程文件列表",L"Remote file list"),WS_TABSTOP|WS_BORDER|LVS_REPORT|LVS_SINGLESEL|LVS_SHOWSELALWAYS,V_LIST,0,0,1,1,v->font);ListView_SetExtendedListViewStyle(v->list,LVS_EX_FULLROWSELECT|LVS_EX_DOUBLEBUFFER);ListView_SetBkColor(v->list,RGB(22,29,42));ListView_SetTextBkColor(v->list,RGB(22,29,42));ListView_SetTextColor(v->list,RGB(236,241,249));
+        v->list=control(h,WC_LISTVIEWW,nova_text(L"远程文件列表",L"Remote file list"),WS_TABSTOP|WS_BORDER|LVS_REPORT|LVS_SINGLESEL|LVS_SHOWSELALWAYS,V_LIST,0,0,1,1,v->font);ListView_SetExtendedListViewStyle(v->list,LVS_EX_FULLROWSELECT|LVS_EX_DOUBLEBUFFER);ListView_SetBkColor(v->list,nova_theme_panel());ListView_SetTextBkColor(v->list,nova_theme_panel());ListView_SetTextColor(v->list,nova_theme_text());
         SetWindowSubclass(v->list,ssh_list_proc,1,0);
         const wchar_t *columns[]={nova_text(L"名称",L"Name"),nova_text(L"字节 / 类型",L"Bytes / type"),nova_text(L"权限",L"Mode")};for(int i=0;i<3;i++){LVCOLUMNW col={0};col.mask=LVCF_TEXT|LVCF_WIDTH;col.cx=100;col.pszText=(LPWSTR)columns[i];ListView_InsertColumn(v->list,i,&col);}
         v->status=control(h,L"STATIC",nova_text(L"尚未连接。恢复标签不会自动连接或执行命令。",L"Disconnected. Restoring tabs never connects or runs commands automatically."),0,V_STATUS,0,0,1,1,v->font);controls_enabled(v);layout_view(v);return 0;}
@@ -474,12 +480,12 @@ static LRESULT CALLBACK remote_proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
         case SSH_REFRESH:refresh_remote(v);return 0;
         }break;
     case WM_NOTIFY:
-        if(((NMHDR*)lp)->hwndFrom==ListView_GetHeader(v->list)&&((NMHDR*)lp)->code==NM_CUSTOMDRAW){NMCUSTOMDRAW *draw=(NMCUSTOMDRAW*)lp;if(draw->dwDrawStage==CDDS_PREPAINT)return CDRF_NOTIFYITEMDRAW;if(draw->dwDrawStage==CDDS_ITEMPREPAINT){FillRect(draw->hdc,&draw->rc,v->brush);RECT area=draw->rc;area.left+=dpi_scale(6);SetBkMode(draw->hdc,TRANSPARENT);SetTextColor(draw->hdc,RGB(236,241,249));HFONT old=SelectObject(draw->hdc,v->font);const wchar_t *label=draw->dwItemSpec==0?nova_text(L"名称",L"Name"):draw->dwItemSpec==1?nova_text(L"字节 / 类型",L"Bytes / type"):nova_text(L"权限",L"Mode");DrawTextW(draw->hdc,label,-1,&area,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);SelectObject(draw->hdc,old);return CDRF_SKIPDEFAULT;}}
+        if(((NMHDR*)lp)->hwndFrom==ListView_GetHeader(v->list)&&((NMHDR*)lp)->code==NM_CUSTOMDRAW){NMCUSTOMDRAW *draw=(NMCUSTOMDRAW*)lp;if(draw->dwDrawStage==CDDS_PREPAINT)return CDRF_NOTIFYITEMDRAW;if(draw->dwDrawStage==CDDS_ITEMPREPAINT){FillRect(draw->hdc,&draw->rc,v->brush);RECT area=draw->rc;area.left+=dpi_scale(6);SetBkMode(draw->hdc,TRANSPARENT);SetTextColor(draw->hdc,nova_theme_text());HFONT old=SelectObject(draw->hdc,v->font);const wchar_t *label=draw->dwItemSpec==0?nova_text(L"名称",L"Name"):draw->dwItemSpec==1?nova_text(L"字节 / 类型",L"Bytes / type"):nova_text(L"权限",L"Mode");DrawTextW(draw->hdc,label,-1,&area,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);SelectObject(draw->hdc,old);return CDRF_SKIPDEFAULT;}}
         if(((NMHDR*)lp)->hwndFrom==v->list){
         if(((NMHDR*)lp)->code==NM_DBLCLK||((NMHDR*)lp)->code==LVN_ITEMACTIVATE){int index=selected(v);if(index>=0&&(v->entries[index].directory||v->entries[index].link)){wchar_t path[SSH_PATH_CAP];if(ssh_path_join(path,SSH_PATH_CAP,v->path,v->entries[index].name))ssh_view_navigate(h,path);}else if(index>=0)transfer_dialog(v,FALSE);return 0;}
         if(((NMHDR*)lp)->code==NM_RCLICK){HMENU menu=CreatePopupMenu();const int ids[]={SSH_COPY,SSH_CUT,SSH_PASTE,SSH_RENAME,SSH_DELETE,SSH_NEWFOLDER};const wchar_t *names[]={nova_text(L"复制",L"Copy"),nova_text(L"剪切",L"Cut"),nova_text(L"粘贴",L"Paste"),nova_text(L"重命名…",L"Rename…"),nova_text(L"永久删除…",L"Permanently delete…"),nova_text(L"新建文件夹…",L"New folder…")};for(int i=0;i<6;i++)AppendMenuW(menu,MF_STRING,ids[i],names[i]);POINT p;GetCursorPos(&p);int action=(int)TrackPopupMenu(menu,TPM_RETURNCMD,p.x,p.y,0,h,NULL);DestroyMenu(menu);if(action)ssh_view_action(h,action);return 0;}
         }break;
-    case WM_CTLCOLORSTATIC:case WM_CTLCOLOREDIT:SetTextColor((HDC)wp,RGB(236,241,249));SetBkColor((HDC)wp,RGB(22,29,42));return (LRESULT)v->brush;
+    case WM_CTLCOLORSTATIC:case WM_CTLCOLOREDIT:SetTextColor((HDC)wp,nova_theme_text());SetBkColor((HDC)wp,nova_theme_panel());return (LRESULT)v->brush;
     case WM_ERASEBKGND:{RECT r;GetClientRect(h,&r);FillRect((HDC)wp,&r,v->brush);return 1;}
     case WM_DESTROY:stop_worker(v);free(v->entries);CloseHandle(v->event);CloseHandle(v->cancel);CloseHandle(v->input_event);DeleteCriticalSection(&v->terminal_lock);DeleteObject(v->brush);if(v->runtime)ssh_runtime_release();SetWindowLongPtrW(h,GWLP_USERDATA,0);SecureZeroMemory(v,sizeof(*v));free(v);return 0;
     }
@@ -495,6 +501,7 @@ HWND ssh_view_create(HWND parent,HFONT font,const wchar_t *location){
     if(!window){CloseHandle(v->event);CloseHandle(v->cancel);CloseHandle(v->input_event);DeleteCriticalSection(&v->terminal_lock);ssh_runtime_release();free(v);}return window;
 }
 void ssh_view_focus(HWND view){RemoteView *v=view_state(view);if(v)SetFocus(v->terminal_mode?(v->terminal_running?v->terminal:v->modes[1]):v->list);}
+BOOL ssh_view_is_terminal(HWND view){RemoteView *v=view_state(view);return v&&v->terminal_mode;}
 BOOL ssh_view_message(HWND window,MSG *message){
     RemoteView *v=view_state(window);if(!v)return FALSE;
     if(message->message==WM_KEYDOWN&&(GetKeyState(VK_CONTROL)&0x8000)&&(GetKeyState(VK_SHIFT)&0x8000)&&message->wParam=='T'&&v->terminal){set_view_mode(v,!v->terminal_mode);return TRUE;}
@@ -504,4 +511,23 @@ BOOL ssh_view_message(HWND window,MSG *message){
     BOOL ctrl=(GetKeyState(VK_CONTROL)&0x8000)!=0;int action=0;
     if(ctrl&&message->wParam=='C')action=SSH_COPY;else if(ctrl&&message->wParam=='X')action=SSH_CUT;else if(ctrl&&message->wParam=='V')action=SSH_PASTE;else if(message->wParam==VK_F2)action=SSH_RENAME;else if(message->wParam==VK_DELETE)action=SSH_DELETE;else if(ctrl&&(GetKeyState(VK_SHIFT)&0x8000)&&message->wParam=='N')action=SSH_NEWFOLDER;
     if(action){ssh_view_action(window,action);return TRUE;}return FALSE;
+}
+void ssh_view_appearance_changed(HWND view,HFONT font){
+    RemoteView *v=view_state(view);if(!v)return;
+    if(font)v->font=font;
+    HBRUSH next_brush=CreateSolidBrush(nova_theme_panel());
+    if(next_brush){if(v->brush)DeleteObject(v->brush);v->brush=next_brush;}
+    HWND controls[]={v->modes[0],v->modes[1],v->list,v->status,v->buttons[0],v->buttons[1],v->buttons[2],v->buttons[3],v->buttons[4],v->buttons[5]};
+    for(unsigned i=0;i<sizeof(controls)/sizeof(controls[0]);i++)if(controls[i]){
+        if(v->font)SendMessageW(controls[i],WM_SETFONT,(WPARAM)v->font,FALSE);
+        SetWindowTheme(controls[i],nova_light_theme?L"Explorer":L"DarkMode_Explorer",NULL);
+    }
+    if(v->list){
+        ListView_SetBkColor(v->list,nova_theme_panel());
+        ListView_SetTextBkColor(v->list,nova_theme_panel());
+        ListView_SetTextColor(v->list,nova_theme_text());
+    }
+    if(v->terminal)terminal_view_appearance_changed(v->terminal);
+    layout_view(v);
+    RedrawWindow(view,NULL,NULL,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN|RDW_UPDATENOW);
 }

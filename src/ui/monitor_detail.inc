@@ -4,7 +4,6 @@
 static int monitor_hover_kind=-1;
 static HWND monitor_detail;
 static wchar_t monitor_detail_description[768];
-static const COLORREF monitor_colors[]={RGB(63,209,242),RGB(175,137,255),RGB(245,183,94),RGB(93,216,152),RGB(104,166,255)};
 static int monitor_kind_at(int index){
     for(int i=0;i<MON_COUNT;i++)if(monitor.mask[monitor.order[i]]&&index--==0)return monitor.order[i];
     return -1;
@@ -29,14 +28,14 @@ static void monitor_detail_refresh(void){
     }
 }
 static void monitor_detail_paint(HDC dc,RECT r,int kind){
-    HBRUSH fill=CreateSolidBrush(RGB(27,36,51));if(fill){FillRect(dc,&r,fill);DeleteObject(fill);}
-    HBRUSH edge=CreateSolidBrush(RGB(62,77,98));if(edge){FrameRect(dc,&r,edge);DeleteObject(edge);}
+    HBRUSH fill=CreateSolidBrush(nova_theme_popup());if(fill){FillRect(dc,&r,fill);DeleteObject(fill);}
+    HBRUSH edge=CreateSolidBrush(nova_theme_border());if(edge){FrameRect(dc,&r,edge);DeleteObject(edge);}
     if(kind<0||kind>=MON_COUNT)return;
     int w=r.right-r.left;
-    gauge_symbol(dc,px(20),px(20),kind,FALSE,monitor_colors[kind]);
+    gauge_symbol(dc,px(20),px(20),kind,FALSE,nova_theme_monitor_color(kind));
     text(dc,monitor_name(kind),box(px(39),px(7),w-px(51),px(26)),body_font,TEXT,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
     RECT divider=box(px(12),px(38),w-px(24),px(1));
-    HBRUSH rule=CreateSolidBrush(RGB(45,59,79));if(rule){FillRect(dc,&divider,rule);DeleteObject(rule);}
+    HBRUSH rule=CreateSolidBrush(nova_theme_border());if(rule){FillRect(dc,&divider,rule);DeleteObject(rule);}
     for(int a=0;a<monitor_attrs[kind];a++){
         wchar_t value[64];monitor_format(kind,a,value,64);
         int top=px(43+a*25),split=w*55/100;
@@ -103,9 +102,9 @@ static void monitor_network_surface(HDC dc,RECT cell,int mask,int attrs,int line
         GetTextExtentPoint32W(dc,name,lstrlenW(name),&size);SelectObject(dc,old);
         int group=px(16)+size.cx;if(group>content)group=content;
         int start=x-group/2;
-        gauge_symbol(dc,start+px(6),top+header/2,MON_NET,TRUE,monitor_colors[MON_NET]);
-        text(dc,name,box(start+px(16),top,group-px(16),header),small_font,monitor_colors[MON_NET],DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
-    }else gauge_symbol(dc,x,top+header/2,MON_NET,TRUE,monitor_colors[MON_NET]);
+        gauge_symbol(dc,start+px(6),top+header/2,MON_NET,TRUE,nova_theme_monitor_color(MON_NET));
+        text(dc,name,box(start+px(16),top,group-px(16),header),small_font,nova_theme_monitor_color(MON_NET),DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
+    }else gauge_symbol(dc,x,top+header/2,MON_NET,TRUE,nova_theme_monitor_color(MON_NET));
     top+=header;
     for(int a=0;a<monitor_attrs[MON_NET];a++)if(mask&(1<<a)){
         wchar_t value[64];monitor_format(MON_NET,a,value,64);

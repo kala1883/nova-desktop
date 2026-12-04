@@ -5,6 +5,14 @@
 #include "../src/ui/sync_manager.c"
 #include "log_capture.h"
 BOOL nova_english=FALSE;
+BOOL nova_light_theme=FALSE;
+wchar_t nova_font_family[32]=L"Microsoft YaHei UI";
+int nova_font_size=15;
+BOOL nova_font_medium=FALSE;
+wchar_t nova_terminal_font_family[32]=L"Consolas";
+int nova_terminal_font_size=14;
+int nova_workspace_icon_size=40;
+int nova_files_icon_size=16;
 /* Fixture callbacks ensure this executable never accesses real login records. */
 BOOL ssh_choose_server(HWND h,int64_t id,SshLogin *login){(void)h;(void)id;(void)login;return FALSE;}
 BOOL ssh_pick_server(HWND h,HWND anchor,SshLogin *login){(void)h;(void)anchor;(void)login;return FALSE;}

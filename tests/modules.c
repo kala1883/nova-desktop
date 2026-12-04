@@ -20,6 +20,15 @@ int main(void){
     assert(workspace_move(w,2,-1,0,1,0)==-1);assert(workspace_move(w,2,0,20,1,0)==-1);
     w[1].app_count=MAX_APPS;assert(workspace_move(w,2,0,0,1,0)==-1);
     puts("PASS reorder forward/back/append, cross-workspace move, duplicate/full/invalid rollback");
+    Workspace copy_w[2]={0};copy_w[0].app_count=2;
+    for(int i=0;i<2;i++){copy_w[0].apps[i].name[0]=(wchar_t)(L'A'+i);copy_w[0].apps[i].target[0]=(wchar_t)(L'A'+i);}
+    copy_w[0].apps[0].id=42;
+    assert(workspace_copy(copy_w,2,0,0,1)==1&&copy_w[0].app_count==2&&copy_w[1].app_count==1&&copy_w[1].apps[0].id==0&&!wcscmp(copy_w[1].apps[0].target,copy_w[0].apps[0].target));
+    assert(workspace_copy(copy_w,2,0,0,1)==0);
+    assert(workspace_copy(copy_w,2,0,0,0)==0);
+    assert(workspace_copy(copy_w,2,-1,0,1)==-1&&workspace_copy(copy_w,2,0,5,1)==-1);
+    copy_w[1].app_count=MAX_APPS;assert(workspace_copy(copy_w,2,0,1,1)==-2);
+    puts("PASS cross-workspace copy, fresh id, duplicate/full/invalid guards");
     LaunchQueue q={0};assert(launch_queue_begin(&q,&w[0]));assert(!launch_queue_begin(&q,&w[0]));
     wchar_t original=q.items[0].name[0];w[0].apps[0].name[0]=L'Z';assert(q.items[0].name[0]==original);
     assert(launch_queue_step(&q,fake_launch,NULL));assert(calls==1);assert(!launch_queue_step(&q,fake_launch,NULL));assert(calls==2);

@@ -13,6 +13,7 @@
 #include <uxtheme.h>
 #include <dwmapi.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <wchar.h>
 #include <math.h>
 #include "core/workspace.h"
@@ -25,6 +26,7 @@
 #include "platform/storage.h"
 #include "platform/app_log.h"
 #include "i18n.h"
+#include "theme.h"
 
 #define APP_NAME L"NOVA Desktop"
 #define APP_CLASS L"NovaDesktopWindowV3"
@@ -60,11 +62,17 @@
 #define ID_SYNC_MANAGER 127
 #define ID_SYSTEM_DASHBOARD 128
 #define ID_MONITOR_SETTINGS 129
+#define ID_PROPERTIES 130
+#define ID_THEME_DARK 131
+#define ID_THEME_LIGHT 132
+#define ID_APPEARANCE_SETTINGS 133
+#define ID_ADD_TO_SPACE_BASE 140
 #define STATS_TIMER 1
 #define MONITOR_DRAG_TIMER 7702
 #define MONITOR_HOLD_MS 350
 #define START_PIN_TIMER 2
 #define START_DESKTOP_TIMER 4
+#define WHEEL_SAVE_TIMER 5
 
 static HoldDrag hold_drag;
 static Workspace spaces[MAX_WORKSPACES];
@@ -82,12 +90,24 @@ static NOTIFYICONDATAW tray;
 static UINT taskbar_message;
 static BOOL pinned, prefer_pin, desktop_mode, prefer_desktop, sidebar_collapsed, editing_name, startup_enabled, test_mode, bulk_launch_running;
 BOOL nova_english=FALSE;
+BOOL nova_light_theme=FALSE;
+wchar_t nova_font_family[32]=NOVA_FONT_FAMILY_DEFAULT;
+int nova_font_size=NOVA_UI_FONT_DEFAULT;
+BOOL nova_font_medium=FALSE;
+wchar_t nova_terminal_font_family[32]=NOVA_TERM_FONT_FAMILY_DEFAULT;
+int nova_terminal_font_size=NOVA_TERM_FONT_DEFAULT;
+int nova_workspace_icon_size=NOVA_WORKSPACE_ICON_DEFAULT;
+int nova_files_icon_size=NOVA_FILES_ICON_DEFAULT;
+static int workspace_wheel_delta;
+static BOOL workspace_size_dirty;
 static int test_launch_count;
 static unsigned paint_generation;
 static RECT floating_rect;
 static BOOL floating_was_zoomed;
 static LONG_PTR floating_style, floating_exstyle;
-static wchar_t config_path[MAX_PATH], notice[256]=L"拖入应用、快捷方式或文件夹，添加到当前工作区。";
+static wchar_t config_path[MAX_PATH], notice[256]=L"拖入项目添加 · 双击启动 · Ctrl+K 搜索";
+static int visible_app_count;
+static BOOL search_filtering;
 static wchar_t configuration_directory[MAX_PATH];
 static ULONGLONG prev_idle, prev_kernel, prev_user;
 static int system_cpu=-1, memory_load=-1;
@@ -102,7 +122,11 @@ static int monitor_drag_from=-1,monitor_drag_to=-1;
 static BOOL monitor_dragging,monitor_drag_cancelled;
 static POINT monitor_drag_point;
 static HINSTANCE (WINAPI *task_manager_execute)(HWND,LPCWSTR,LPCWSTR,LPCWSTR,LPCWSTR,INT)=ShellExecuteW;
-static const COLORREF BG=RGB(14,19,29), PANEL=RGB(22,29,42), TEXT=RGB(236,241,249), MUTED=RGB(167,181,202);
+#define BG nova_theme_bg()
+#define PANEL nova_theme_panel()
+#undef TEXT
+#define TEXT nova_theme_text()
+#define MUTED nova_theme_muted()
 
 #include "ui/monitor.inc"
 
@@ -201,6 +225,14 @@ static BOOL save_config(void){
     BOOL ok=store_save_workspaces(spaces,space_count,active_space,prefer_pin);
     if(ok)ok=store_set_int(L"app",L"Nova",L"DesktopMode",prefer_desktop);
     if(ok)ok=store_set_int(L"app",L"Nova",L"Language",nova_english?1:0);
+    if(ok)ok=store_set_int(L"app",L"Nova",L"LightTheme",nova_light_theme?1:0);
+    if(ok)ok=store_set(L"app",L"Nova",L"FontFamily",nova_ui_font_name());
+    if(ok)ok=store_set_int(L"app",L"Nova",L"FontSize",nova_ui_font_size());
+    if(ok)ok=store_set_int(L"app",L"Nova",L"FontMedium",nova_font_medium?1:0);
+    if(ok)ok=store_set(L"app",L"Nova",L"TerminalFontFamily",nova_terminal_font_name());
+    if(ok)ok=store_set_int(L"app",L"Nova",L"TerminalFontSize",nova_terminal_font_size_value());
+    if(ok)ok=store_set_int(L"app",L"Nova",L"WorkspaceIconSize",nova_workspace_icon_size_value());
+    if(ok)ok=store_set_int(L"app",L"Nova",L"FilesIconSize",nova_files_icon_size_value());
     if(ok)ok=store_set_int(L"app",L"Nova",L"SidebarCollapsed",sidebar_collapsed?1:0);
     ok=store_end(ok);
     if(!ok){nova_log_write(NOVA_LOG_ERROR,"app","config_save_failed",L"win32=%lu",GetLastError());set_notice(store_error());}
@@ -235,7 +267,21 @@ static void load_legacy_config(void) {
 static void load_config(void){
     storage_failed=FALSE;defaults();if(!ensure_storage())return;
     nova_english=store_int(L"app",L"Nova",L"Language",0)!=0;
-    lstrcpynW(notice,nova_text(L"拖入应用、快捷方式或文件夹，添加到当前工作区。",L"Drop apps, shortcuts, files, or folders here to add them to this workspace."),256);
+    nova_light_theme=store_int(L"app",L"Nova",L"LightTheme",0)!=0;
+    store_get(L"app",L"Nova",L"FontFamily",NOVA_FONT_FAMILY_DEFAULT,nova_font_family,32);
+    if(!nova_font_family[0])lstrcpyW(nova_font_family,NOVA_FONT_FAMILY_DEFAULT);
+    nova_font_size=store_int(L"app",L"Nova",L"FontSize",NOVA_UI_FONT_DEFAULT);
+    if(nova_font_size<NOVA_UI_FONT_MIN||nova_font_size>NOVA_UI_FONT_MAX)nova_font_size=NOVA_UI_FONT_DEFAULT;
+    nova_font_medium=store_int(L"app",L"Nova",L"FontMedium",0)!=0;
+    store_get(L"app",L"Nova",L"TerminalFontFamily",NOVA_TERM_FONT_FAMILY_DEFAULT,nova_terminal_font_family,32);
+    if(!nova_terminal_font_family[0])lstrcpyW(nova_terminal_font_family,NOVA_TERM_FONT_FAMILY_DEFAULT);
+    nova_terminal_font_size=store_int(L"app",L"Nova",L"TerminalFontSize",NOVA_TERM_FONT_DEFAULT);
+    if(nova_terminal_font_size<NOVA_TERM_FONT_MIN||nova_terminal_font_size>NOVA_TERM_FONT_MAX)nova_terminal_font_size=NOVA_TERM_FONT_DEFAULT;
+    nova_workspace_icon_size=store_int(L"app",L"Nova",L"WorkspaceIconSize",NOVA_WORKSPACE_ICON_DEFAULT);
+    if(nova_workspace_icon_size<NOVA_WORKSPACE_ICON_MIN||nova_workspace_icon_size>NOVA_WORKSPACE_ICON_MAX)nova_workspace_icon_size=NOVA_WORKSPACE_ICON_DEFAULT;
+    nova_files_icon_size=store_int(L"app",L"Nova",L"FilesIconSize",NOVA_FILES_ICON_DEFAULT);
+    if(nova_files_icon_size<NOVA_FILES_ICON_MIN||nova_files_icon_size>NOVA_FILES_ICON_MAX)nova_files_icon_size=NOVA_FILES_ICON_DEFAULT;
+    lstrcpynW(notice,nova_text(L"拖入项目添加 · 双击启动 · Ctrl+K 搜索",L"Drop items to add · Double-click to launch · Ctrl+K to search"),256);
     int count=store_load_workspaces(spaces);
     if(count<0){storage_failed=TRUE;set_notice(store_error());return;}
     if(count==0){
@@ -362,30 +408,81 @@ static void text(HDC dc,const wchar_t *str,RECT rect,HFONT font,COLORREF color,U
 static RECT box(int x,int y,int w,int h){RECT r={x,y,x+w,y+h};return r;}
 static int sidebar_width(void){return px(sidebar_collapsed?64:220);}
 static int content_left(void){return sidebar_width()+px(34);}
+static void workspace_button_metrics(int *launch_w,int *add_w,int *folder_w,int *control_h){
+    int extra=max(0,nova_ui_font_size()-NOVA_UI_FONT_DEFAULT);
+    if(launch_w)*launch_w=px(116+extra*6);
+    if(add_w)*add_w=px(96+extra*5);
+    if(folder_w)*folder_w=px(108+extra*6);
+    if(control_h)*control_h=px(36+extra);
+}
+static void paint_edit_frame(HDC dc,HWND edit,HBRUSH border){
+    if(!edit||!border||!IsWindowVisible(edit))return;
+    RECT rect;GetWindowRect(edit,&rect);
+    MapWindowPoints(NULL,main_window,(POINT*)&rect,2);
+    OffsetRect(&rect,0,-caption_height());
+    InflateRect(&rect,1,1);
+    FrameRect(dc,&rect,border);
+}
 static void paint(HDC dc,RECT client) {
-    RECT title=box(0,0,client.right,caption_height());HBRUSH titlebrush=CreateSolidBrush(RGB(32,33,33));FillRect(dc,&title,titlebrush);DeleteObject(titlebrush);
+    RECT title=box(0,0,client.right,caption_height());HBRUSH titlebrush=CreateSolidBrush(nova_theme_titlebar());FillRect(dc,&title,titlebrush);DeleteObject(titlebrush);
     text(dc,APP_NAME,box(px(12),0,client.right-px(296),caption_height()),small_font,TEXT,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
     int saved=SaveDC(dc);IntersectClipRect(dc,0,caption_height(),client.right,client.bottom);
     SetViewportOrgEx(dc,0,caption_height(),NULL);client.bottom-=caption_height();
     FillRect(dc,&client,background);RECT side=box(0,0,sidebar_width(),client.bottom);FillRect(dc,&side,panel_brush);
+    HBRUSH sep=CreateSolidBrush(nova_theme_border());
+    if(sep){RECT line=box(sidebar_width()-1,0,sidebar_width(),client.bottom);FillRect(dc,&line,sep);RECT top=box(0,0,client.right,1);FillRect(dc,&top,sep);}
     if(!sidebar_collapsed){
         text(dc,L"NOVA",box(px(28),px(27),px(138),px(38)),brand_font,TEXT,DT_LEFT);
         text(dc,nova_text(L"工作区",L"WORKSPACES"),box(px(28),px(78),px(126),px(24)),small_font,MUTED,DT_LEFT);
     }
-    int left=content_left(),width=client.right-left-px(32);
-    text(dc,active_space==0?nova_text(L"目录",L"Files"):spaces[active_space].name,box(left,px(27),width-px(148),px(47)),title_font,TEXT,DT_LEFT|DT_END_ELLIPSIS);
-    text(dc,nova_text(L"启动项",L"LAUNCH ITEMS"),box(left,px(157),width,px(25)),body_font,TEXT,DT_LEFT);
-    RECT status=box(left,client.bottom-px(56),width,px(50));FillRect(dc,&status,background);
-    text(dc,notice,box(left,client.bottom-px(49),width,px(23)),small_font,MUTED,DT_LEFT|DT_SINGLELINE|DT_END_ELLIPSIS);
+    if(!files_page){
+        int left=content_left(),width=client.right-left-px(32);
+        int launch_w=0,control_h=0;workspace_button_metrics(&launch_w,NULL,NULL,&control_h);
+        text(dc,active_space==0?nova_text(L"目录",L"Files"):spaces[active_space].name,box(left,px(27),max(px(80),width-launch_w-px(16)),px(47)),title_font,TEXT,DT_LEFT|DT_END_ELLIPSIS);
+        paint_edit_frame(dc,search_edit,sep);
+        if(editing_name)paint_edit_frame(dc,name_edit,sep);
+        wchar_t section[96];
+        if(search_filtering)swprintf(section,96,nova_text(L"启动项 · 匹配 %d / 共 %d 项",L"LAUNCH ITEMS · %d OF %d MATCHING"),visible_app_count,spaces[active_space].app_count);
+        else swprintf(section,96,nova_text(L"启动项 · %d / %d",L"LAUNCH ITEMS · %d / %d"),spaces[active_space].app_count,MAX_APPS);
+        int section_y=px(157)+max(0,control_h-px(36));
+        text(dc,section,box(left,section_y,width,px(25)),small_font,MUTED,DT_LEFT|DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
+        RECT status=box(left,client.bottom-px(56),width,px(50));FillRect(dc,&status,background);
+        text(dc,notice,box(left,client.bottom-px(49),width,px(23)),small_font,MUTED,DT_LEFT|DT_SINGLELINE|DT_END_ELLIPSIS);
+    }
+    if(sep)DeleteObject(sep);
 
     RestoreDC(dc,saved);
 }
 static void create_fonts(void) {
-    body_font=CreateFontW(-px(15),0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");
-    small_font=CreateFontW(-px(12),0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");
-    title_font=CreateFontW(-px(32),0,0,0,FW_SEMIBOLD,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");
-    metric_font=CreateFontW(-px(23),0,0,0,FW_SEMIBOLD,0,0,0,DEFAULT_CHARSET,0,0,ANTIALIASED_QUALITY,0,L"Segoe UI");
-    brand_font=CreateFontW(-px(29),0,0,0,FW_BOLD,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Segoe UI");
+    HFONT next_body=nova_create_ui_font(dpi,15,FW_NORMAL);
+    HFONT next_small=nova_create_ui_font(dpi,12,FW_NORMAL);
+    HFONT next_title=nova_create_ui_font(dpi,32,FW_SEMIBOLD);
+    HFONT next_metric=CreateFontW(-px(23),0,0,0,nova_ui_font_weight_for(FW_SEMIBOLD,nova_font_medium),0,0,0,DEFAULT_CHARSET,0,0,ANTIALIASED_QUALITY,0,L"Segoe UI");
+    HFONT next_brand=CreateFontW(-px(29),0,0,0,FW_BOLD,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Segoe UI");
+    if(next_body){if(body_font)DeleteObject(body_font);body_font=next_body;}
+    if(next_small){if(small_font)DeleteObject(small_font);small_font=next_small;}
+    if(next_title){if(title_font)DeleteObject(title_font);title_font=next_title;}
+    if(next_metric){if(metric_font)DeleteObject(metric_font);metric_font=next_metric;}
+    if(next_brand){if(brand_font)DeleteObject(brand_font);brand_font=next_brand;}
+}
+static void apply_workspace_icon_spacing(void){
+    if(!app_list)return;
+    int icon_size=nova_workspace_icon_size_value();
+    int font_extra=max(0,(nova_ui_font_size()-NOVA_UI_FONT_DEFAULT)*3);
+    ListView_SetIconSpacing(app_list,px(icon_size+96),px(icon_size+72+font_extra));
+}
+static void apply_fonts_to_window(void){
+    if(!main_window)return;
+    HWND controls[]={space_list,system_dashboard,new_button,sidebar_button,settings_button,pin_button,desktop_button,minimize_button,maximize_button,close_button,search_edit,add_button,folder_button,launch_button,app_list,name_edit};
+    for(unsigned i=0;i<sizeof(controls)/sizeof(controls[0]);i++)if(controls[i])SendMessageW(controls[i],WM_SETFONT,(WPARAM)body_font,FALSE);
+    if(space_list)SendMessageW(space_list,LB_SETITEMHEIGHT,0,px(max(44,nova_ui_font_size()*2+12)));
+    if(search_edit)SendMessageW(search_edit,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELPARAM(px(8),px(8)));
+    if(name_edit)SendMessageW(name_edit,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELPARAM(px(8),px(8)));
+    apply_workspace_icon_spacing();
+    batch_tasks_appearance_changed();
+    sync_manager_appearance_changed();
+    layout_controls();
+    RedrawWindow(main_window,NULL,NULL,RDW_INVALIDATE|RDW_ALLCHILDREN|RDW_UPDATENOW);
 }
 static HWND control(const wchar_t *cls,const wchar_t *caption,DWORD style,int id) {
     HWND h=CreateWindowExW(0,cls,caption,WS_CHILD|WS_VISIBLE|WS_TABSTOP|style,0,0,10,10,main_window,(HMENU)(INT_PTR)id,GetModuleHandleW(NULL),NULL);
@@ -417,7 +514,7 @@ static void apply_language(BOOL english){
     SendMessageW(search_edit,EM_SETCUEBANNER,TRUE,(LPARAM)nova_text(L"搜索当前工作区  Ctrl+K",L"Search this workspace  Ctrl+K"));
     update_tooltip(desktop_button,nova_text(L"桌面围栏 / 恢复普通窗口",L"Desktop fence / restore normal window"));
     update_tooltip(pin_button,nova_text(L"置顶 / 取消置顶 (F11)",L"Always on top / unpin (F11)"));
-    update_tooltip(settings_button,nova_text(L"设置：硬件监控、设备同步、批量任务、语言、开机启动、工作区管理",L"Settings: hardware monitor, device sync, batch tasks, language, startup, and workspace management"));
+    update_tooltip(settings_button,nova_text(L"设置（外观、任务、同步、监控与工作区）",L"Settings (appearance, tasks, sync, monitor, workspaces)"));
     update_tooltip(new_button,nova_text(L"新建工作区（最多 8 个）",L"New workspace (up to 8)"));
     update_tooltip(sidebar_button,sidebar_collapsed?nova_text(L"展开侧边栏 (Ctrl+B)",L"Expand sidebar (Ctrl+B)"):nova_text(L"折叠侧边栏 (Ctrl+B)",L"Collapse sidebar (Ctrl+B)"));
     update_tooltip(launch_button,nova_text(L"将当前工作区的每个项目各打开一次",L"Open every item in this workspace once"));
@@ -430,6 +527,27 @@ static void apply_language(BOOL english){
     if(files_page)open_file_manager();
     set_notice(nova_text(L"界面语言已切换为简体中文。",L"Interface language changed to English."));
     save_config();layout_controls();InvalidateRect(main_window,NULL,TRUE);
+}
+static void apply_theme(BOOL light){
+    if(nova_light_theme==light&&main_window)return;
+    nova_light_theme=light;
+    nova_apply_uxtheme_mode(light);
+    if(!main_window)return;
+    HBRUSH next_bg=CreateSolidBrush(BG),next_panel=CreateSolidBrush(PANEL);
+    if(next_bg){if(background)DeleteObject(background);background=next_bg;SetClassLongPtrW(main_window,GCLP_HBRBACKGROUND,(LONG_PTR)background);}
+    if(next_panel){if(panel_brush)DeleteObject(panel_brush);panel_brush=next_panel;}
+    BOOL dark=!light;DwmSetWindowAttribute(main_window,20,&dark,sizeof(dark));
+    if(app_list){
+        ListView_SetBkColor(app_list,BG);ListView_SetTextBkColor(app_list,BG);ListView_SetTextColor(app_list,TEXT);
+        SetWindowTheme(app_list,light?L"Explorer":L"DarkMode_Explorer",NULL);
+        InvalidateRect(app_list,NULL,TRUE);
+    }
+    if(system_dashboard)InvalidateRect(system_dashboard,NULL,FALSE);
+    batch_tasks_appearance_changed();
+    sync_manager_appearance_changed();
+    if(files_page){file_manager_close();files_view=NULL;open_file_manager();}
+    set_notice(nova_text(light?L"已切换为护眼亮色主题。":L"已切换为黑夜（暗色）主题。",light?L"Switched to Eye-friendly Light theme.":L"Switched to Dark (Night) theme."));
+    save_config();RedrawWindow(main_window,NULL,NULL,RDW_INVALIDATE|RDW_ALLCHILDREN|RDW_UPDATENOW);
 }
 /* Only the small dashboard is supersampled; no animation timer or full-window buffer. */
 static POINT gauge_point(int x,int y,int radius,double fraction){
@@ -516,12 +634,11 @@ static void dashboard_surface(HDC dc,int width,int height,BOOL highlighted,BOOL 
     RECT bounds=box(0,0,width,height);FillRect(dc,&bounds,panel_brush);
     int count=monitor_count();if(!count)return;
     int index=0;
-    const COLORREF *colors=monitor_colors;
     for(int i=0;i<MON_COUNT;i++){
         int kind=monitor.order[i],mask=monitor.mask[kind];if(!mask)continue;
         RECT cell;int visible_index=index++;
         if(!monitor_cell(visible_index,width,height,&cell))continue;
-        if(monitor_dragging&&visible_index==monitor_drag_from){HBRUSH ghost=CreateSolidBrush(RGB(30,45,60));if(ghost){FillRect(dc,&cell,ghost);DeleteObject(ghost);}}
+        if(monitor_dragging&&visible_index==monitor_drag_from){HBRUSH ghost=CreateSolidBrush(nova_theme_drag_ghost());if(ghost){FillRect(dc,&cell,ghost);DeleteObject(ghost);}}
         int cw=cell.right-cell.left,ch=cell.bottom-cell.top,x=(cell.left+cell.right)/2;
         int attrs=0,primary=-1;for(int a=0;a<monitor_attrs[kind];a++)if(mask&(1<<a)){attrs++;if(primary<0)primary=a;}
         BOOL compact=cw<px(88)||ch<px(85);int line=px(compact?11:15);
@@ -536,15 +653,15 @@ static void dashboard_surface(HDC dc,int width,int height,BOOL highlighted,BOOL 
             int radius=(cw-px(12))/2,vertical=(ch-line*(attrs-1)-px(6))/2;if(radius>vertical)radius=vertical;if(radius>px(42))radius=px(42);
             int y=top+radius+px(2);
             double v=kind==MON_CPU?system_cpu:kind==MON_RAM?memory_load:monitor_value[kind][primary];
-            gauge_arc(dc,x,y,radius,px(compact?3:4),RGB(39,52,73),1.0);
-            if(v>=0)gauge_arc(dc,x,y,radius,px(compact?3:4),colors[kind],v/100.0);
-            gauge_symbol(dc,x,y-px(8),kind,TRUE,colors[kind]);
+            gauge_arc(dc,x,y,radius,px(compact?3:4),nova_theme_gauge_track(),1.0);
+            if(v>=0)gauge_arc(dc,x,y,radius,px(compact?3:4),nova_theme_monitor_color(kind),v/100.0);
+            gauge_symbol(dc,x,y-px(8),kind,TRUE,nova_theme_monitor_color(kind));
             wchar_t value[64];monitor_format(kind,primary,value,64);if(v<0)lstrcpyW(value,L"\x2014");
             text(dc,value,box(cell.left,y-px(1),cw,px(19)),compact?small_font:metric_font,TEXT,DT_CENTER|DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
             top=y+radius+px(3);
         }else{
-            gauge_symbol(dc,cell.left+px(12),top+px(7),kind,TRUE,colors[kind]);
-            text(dc,monitor_name(kind),box(cell.left+px(23),top,cw-px(24),px(14)),small_font,colors[kind],DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
+            gauge_symbol(dc,cell.left+px(12),top+px(7),kind,TRUE,nova_theme_monitor_color(kind));
+            text(dc,monitor_name(kind),box(cell.left+px(23),top,cw-px(24),px(14)),small_font,nova_theme_monitor_color(kind),DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);
             top+=px(15);
         }
         for(int a=0;kind!=MON_NET&&a<monitor_attrs[kind];a++)if((mask&(1<<a))&&(!arc||a!=primary)){
@@ -557,7 +674,7 @@ static void dashboard_surface(HDC dc,int width,int height,BOOL highlighted,BOOL 
         }
         RestoreDC(dc,saved);if(compact_font)DeleteObject(compact_font);
         if(monitor_dragging&&visible_index==monitor_drag_to&&monitor_drag_to!=monitor_drag_from){
-            HPEN edge=CreatePen(PS_SOLID,px(2),RGB(63,209,242));if(edge){HGDIOBJ old=SelectObject(dc,edge);HGDIOBJ brush=SelectObject(dc,GetStockObject(NULL_BRUSH));
+            HPEN edge=CreatePen(PS_SOLID,px(2),nova_theme_drag_marker());if(edge){HGDIOBJ old=SelectObject(dc,edge);HGDIOBJ brush=SelectObject(dc,GetStockObject(NULL_BRUSH));
                 RECT mark=cell;InflateRect(&mark,-px(2),-px(2));Rectangle(dc,mark.left,mark.top,mark.right,mark.bottom);
                 SelectObject(dc,brush);SelectObject(dc,old);DeleteObject(edge);}
         }
@@ -583,10 +700,11 @@ static void draw_icon(DRAWITEMSTRUCT *d){
     BOOL active=(d->CtlID==ID_PIN&&pinned)||(d->CtlID==ID_DESKTOP&&desktop_mode);
     BOOL panel_icon=d->CtlID==ID_NEW||d->CtlID==ID_SIDEBAR;
     BOOL caption=!panel_icon;
-    COLORREF fill=active?RGB(53,77,122):(hover_button==d->hwndItem||(d->itemState&ODS_SELECTED))?RGB(39,51,71):panel_icon?PANEL:BG;
-    if(caption)fill=active?RGB(59,70,82):(hover_button==d->hwndItem||(d->itemState&ODS_SELECTED))?(d->CtlID==ID_CLOSE?RGB(196,43,28):RGB(57,58,58)):RGB(32,33,33);
+    BOOL close_hot=caption&&d->CtlID==ID_CLOSE&&(hover_button==d->hwndItem||(d->itemState&ODS_SELECTED));
+    COLORREF fill=active?nova_theme_accent():(hover_button==d->hwndItem||(d->itemState&ODS_SELECTED))?nova_theme_hover():panel_icon?PANEL:BG;
+    if(caption)fill=active?nova_theme_accent():close_hot?nova_theme_close_hot():(hover_button==d->hwndItem||(d->itemState&ODS_SELECTED))?nova_theme_hover():nova_theme_titlebar();
     HBRUSH bg=CreateSolidBrush(fill);FillRect(d->hDC,&d->rcItem,bg);DeleteObject(bg);
-    COLORREF color=(d->itemState&ODS_DISABLED)?RGB(112,128,150):active?RGB(193,213,255):TEXT;
+    COLORREF color=(d->itemState&ODS_DISABLED)?nova_theme_disabled():(active||close_hot)?nova_theme_primary_text():TEXT;
     HPEN pen=CreatePen(PS_SOLID,caption?px(1):px(2),color);HGDIOBJ oldpen=SelectObject(d->hDC,pen),oldbrush=SelectObject(d->hDC,GetStockObject(NULL_BRUSH));
     int x=(d->rcItem.left+d->rcItem.right)/2,y=(d->rcItem.top+d->rcItem.bottom)/2;
     if(d->CtlID==ID_NEW){MoveToEx(d->hDC,x-px(7),y,NULL);LineTo(d->hDC,x+px(7),y);MoveToEx(d->hDC,x,y-px(7),NULL);LineTo(d->hDC,x,y+px(7));}
@@ -633,16 +751,24 @@ static void layout_controls(void) {
     int list_height=dashboard_top-px(124);if(list_height<px(44))list_height=px(44);
     move(space_list,list_x,px(112),list_width,list_height);
     move(system_dashboard,list_x,dashboard_top,list_width,dashboard_height);
-    move(sidebar_button,px(sidebar_collapsed?12:174),px(sidebar_collapsed?20:27),px(36),px(36));
-    move(new_button,px(sidebar_collapsed?12:162),px(68),px(40),px(36));
+    move(sidebar_button,px(sidebar_collapsed?14:168),px(sidebar_collapsed?20:27),px(36),px(36));
+    move(new_button,px(sidebar_collapsed?14:168),px(68),px(36),px(36));
     HWND caption_buttons[]={settings_button,desktop_button,pin_button,minimize_button,maximize_button,close_button};
     for(int i=0;i<6;i++)MoveWindow(caption_buttons[i],r.right-px(46)*(6-i),0,px(46),caption_height(),TRUE);
     SetWindowTextW(maximize_button,IsZoomed(main_window)?nova_text(L"还原",L"Restore"):nova_text(L"最大化",L"Maximize"));
-    move(launch_button,r.right-px(148),px(27),px(116),px(40));
-    move(search_edit,left,px(100),width-px(220),px(32));
-    move(add_button,r.right-px(236),px(97),px(96),px(38));move(folder_button,r.right-px(132),px(97),px(100),px(38));
-    move(app_list,left,px(190),width,r.bottom-px(255));
-    move(name_edit,left,px(32),width-px(104),px(39));
+    int launch_w=0,add_w=0,folder_w=0,control_h=0;
+    workspace_button_metrics(&launch_w,&add_w,&folder_w,&control_h);
+    int right_edge=r.right-px(32);
+    move(launch_button,right_edge-launch_w,px(27),launch_w,control_h+px(4));
+    int folder_x=right_edge-folder_w;
+    int add_x=folder_x-px(8)-add_w;
+    int search_w=max(px(120),add_x-px(12)-left);
+    move(search_edit,left,px(98),search_w,control_h-px(2));
+    move(add_button,add_x,px(97),add_w,control_h);
+    move(folder_button,folder_x,px(97),folder_w,control_h);
+    int list_top=px(190)+max(0,control_h-px(36));
+    move(app_list,left,list_top,width,max(px(60),r.bottom-list_top-px(65)));
+    move(name_edit,left,px(30),max(px(120),width-launch_w-px(16)),control_h+px(3));
     if(IsWindow(files_view))move(files_view,sidebar_width()+px(8),0,r.right-sidebar_width()-px(16),r.bottom-px(8));
     if(files_page)file_manager_update_visibility();
     InvalidateRect(main_window,NULL,FALSE);
@@ -684,13 +810,26 @@ static BOOL workspace_reorder(int from,int to){
 }
 static void workspace_order_menu(int row,POINT p){
     if(row<0||row>=space_count)return;
+    int target_space=workspace_at_row(row);
     HMENU menu=CreatePopupMenu();if(!menu)return;
     AppendMenuW(menu,MF_STRING|(row==0?MF_GRAYED:0),1,nova_text(L"上移",L"Move up"));
     AppendMenuW(menu,MF_STRING|(row==space_count-1?MF_GRAYED:0),2,nova_text(L"下移",L"Move down"));
     AppendMenuW(menu,MF_STRING|(row==0?MF_GRAYED:0),3,nova_text(L"移至顶部",L"Move to top"));
     AppendMenuW(menu,MF_STRING|(row==space_count-1?MF_GRAYED:0),4,nova_text(L"移至底部",L"Move to bottom"));
+    AppendMenuW(menu,MF_SEPARATOR,0,NULL);
+    AppendMenuW(menu,MF_STRING|(target_space==0?MF_GRAYED:0),5,nova_text(L"重命名",L"Rename"));
+    AppendMenuW(menu,MF_STRING|(target_space==0||space_count<=1?MF_GRAYED:0),6,nova_text(L"删除工作区…",L"Delete workspace…"));
     UINT id=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,p.x,p.y,0,main_window,NULL);DestroyMenu(menu);
-    if(id)workspace_reorder(row,id==1?row-1:id==2?row+1:id==3?0:space_count-1);
+    if(id>=1&&id<=4)workspace_reorder(row,id==1?row-1:id==2?row+1:id==3?0:space_count-1);
+    else if((id==5||id==6)&&target_space>0){
+        if(active_space!=target_space){
+            active_space=target_space;save_config();refresh_spaces();SetWindowTextW(search_edit,L"");
+            if(files_page)show_workspace_page();
+            refresh_apps();
+        }
+        if(id==5)edit_name();
+        else if(space_count>1)delete_space();
+    }
 }
 
 static BOOL contains(const wchar_t *value,const wchar_t *query) {
@@ -703,7 +842,8 @@ static void refresh_apps(void) {
     wchar_t query[128];GetWindowTextW(search_edit,query,128);
     hold_drag.enabled=!*query;
     SendMessageW(app_list,WM_SETREDRAW,FALSE,0);ListView_DeleteAllItems(app_list);
-    HIMAGELIST next=ImageList_Create(px(40),px(40),ILC_COLOR32|ILC_MASK,MAX_APPS,1);
+    int icon_px=px(nova_workspace_icon_size_value());
+    HIMAGELIST next=ImageList_Create(icon_px,icon_px,ILC_COLOR32|ILC_MASK,MAX_APPS,1);
     Workspace *ws=&spaces[active_space];int row=0;
     for(int i=0;i<ws->app_count;i++){
         AppItem *a=&ws->apps[i];BOOL batch=wcsncmp(a->target,BATCH_TARGET_PREFIX,11)==0;
@@ -715,11 +855,12 @@ static void refresh_apps(void) {
         if(!contains(display,query)&&!contains(a->target,query))continue;
         wchar_t resolved[MAX_PATH];const wchar_t *target=a->target;
         if(!batch&&!wcschr(target,L'\\')&&SearchPathW(NULL,target,NULL,MAX_PATH,resolved,NULL))target=resolved;
-        HICON owned=batch?(HICON)LoadImageW(GetModuleHandleW(NULL),MAKEINTRESOURCEW(IDI_NOVA),IMAGE_ICON,px(40),px(40),0):shell_icon_without_overlay(target);
+        HICON owned=batch?(HICON)LoadImageW(GetModuleHandleW(NULL),MAKEINTRESOURCEW(IDI_NOVA),IMAGE_ICON,icon_px,icon_px,0):shell_icon_sized(target,icon_px);
         HICON icon=owned?owned:LoadIconW(NULL,IDI_APPLICATION);int image_index=ImageList_AddIcon(next,icon);if(owned)DestroyIcon(owned);
         LVITEMW item={0};item.mask=LVIF_TEXT|LVIF_IMAGE|LVIF_PARAM;item.iItem=row++;item.pszText=(LPWSTR)display;item.iImage=image_index;item.lParam=i;
         SendMessageW(app_list,LVM_INSERTITEMW,0,(LPARAM)&item);
     }
+    visible_app_count=row;search_filtering=(*query!=0);
     ListView_SetImageList(app_list,next,LVSIL_NORMAL);if(images)ImageList_Destroy(images);images=next;
     EnableWindow(add_button,ws->app_count<MAX_APPS);EnableWindow(folder_button,ws->app_count<MAX_APPS);
     EnableWindow(launch_button,ws->app_count>0&&!bulk_launch_running);
@@ -824,8 +965,89 @@ static void open_app(void) {
 }
 static void remove_app(void) {
     int i=selected_app();if(i<0)return;
-    if(MessageBoxW(main_window,nova_text(L"从此工作区移除选中的启动项？原文件会保留。",L"Remove the selected launch item from this workspace? The original file will remain."),APP_NAME,MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+    const wchar_t *item_name=spaces[active_space].apps[i].name;
+    wchar_t prompt[256];
+    if(nova_english)swprintf(prompt,256,L"Remove \"%ls\" from \"%ls\"?\nThe original file will remain.",item_name,spaces[active_space].name);
+    else swprintf(prompt,256,L"从「%ls」移除「%ls」？\n原文件会保留。",spaces[active_space].name,item_name);
+    if(MessageBoxW(main_window,prompt,APP_NAME,MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)!=IDYES)return;
     Workspace *ws=&spaces[active_space];Workspace before=*ws;for(int j=i;j<ws->app_count-1;j++)ws->apps[j]=ws->apps[j+1];ws->app_count--;if(!save_config()){*ws=before;refresh_apps();return;}refresh_apps();set_notice(nova_text(L"已移除启动项，原文件保持不变。",L"Launch item removed. The original file was not changed."));
+}
+static void copy_app_to_workspace(int source_index,int destination){
+    if(destination==0){set_notice(nova_text(L"「目录」是固定的文件管理工作区，不接收启动项。",L"Files is a fixed file-management workspace and cannot receive launch items."));return;}
+    if(source_index<0||destination<0||destination>=space_count||destination==active_space)return;
+    if(!ensure_items(active_space)||!ensure_items(destination))return;
+    Workspace destination_before=spaces[destination];
+    int result=workspace_copy(spaces,space_count,active_space,source_index,destination);
+    nova_log_write(result<0?NOVA_LOG_WARN:NOVA_LOG_INFO,"launcher","metadata_copy",L"source_workspace=%d destination_workspace=%d source_index=%d result=%d original_file_untouched=1",active_space,destination,source_index,result);
+    if(result==0){set_notice(nova_text(L"目标工作区已有此项目。",L"The destination workspace already contains this item."));return;}
+    if(result==-2){set_notice(nova_text(L"无法加入：目标工作区已满（最多 20 项）。",L"Unable to add: the destination workspace is full (20 items maximum)."));return;}
+    if(result<0){set_notice(nova_text(L"无法加入到目标工作区。",L"Unable to add to the destination workspace."));return;}
+    if(save_config())set_notice(nova_text(L"已加入到目标工作区。原工作区与原文件均保持不变。",L"Added to the destination workspace. The original workspace and file remain unchanged."));
+    else{nova_log_write(NOVA_LOG_WARN,"launcher","metadata_copy_rollback",L"reason=save_failed");spaces[destination]=destination_before;set_notice(nova_text(L"无法保存这次加入操作，目标工作区已恢复。",L"The addition could not be saved, so the destination workspace was restored."));}
+}
+static BOOL show_app_properties(void){
+    int i=selected_app();if(i<0)return FALSE;
+    const AppItem *item=&spaces[active_space].apps[i];
+    NovaLogSpan span=nova_log_begin("launcher","app_properties",0);
+    if(wcsncmp(item->target,BATCH_TARGET_PREFIX,11)==0){
+        BatchTask value;BOOL found=batch_tasks_lookup(batch_task_target_id(item->target),&value);
+        nova_log_write(found?NOVA_LOG_INFO:NOVA_LOG_WARN,"launcher","app_properties_batch",L"op=%ld item=%lld found=%d",span.id,item->id,found);
+        if(found){
+            wchar_t details[BATCH_COMMAND_CAP+BATCH_NAME_CAP+160];
+            swprintf(details,sizeof(details)/sizeof(details[0]),nova_text(L"名称：%ls\n类型：批量任务\n执行模式：%ls\n目录数量：%d\n默认命令：%ls",L"Name: %ls\nType: Batch task\nExecution mode: %ls\nFolders: %d\nDefault command: %ls"),value.name,value.mode==BATCH_PARALLEL?nova_text(L"同时执行",L"Parallel"):nova_text(L"顺序执行",L"Sequential"),value.directory_count,value.command);
+            if(!test_mode)MessageBoxW(main_window,details,nova_text(L"属性",L"Properties"),MB_OK|MB_ICONINFORMATION);
+        }else{
+            const wchar_t *msg=nova_text(L"任务已删除或不可用。",L"Task deleted or unavailable.");
+            set_notice(msg);if(!test_mode)error_message(msg);
+        }
+        return nova_log_end(span,found,0);
+    }
+    wchar_t resolved[MAX_PATH];const wchar_t *target=item->target;
+    if(!wcschr(target,L'\\')&&SearchPathW(NULL,target,NULL,MAX_PATH,resolved,NULL))target=resolved;
+    if(GetFileAttributesW(target)==INVALID_FILE_ATTRIBUTES){
+        DWORD error=GetLastError();
+        nova_log_write(NOVA_LOG_WARN,"launcher","app_properties_missing",L"op=%ld item=%lld error=%lu",span.id,item->id,error);
+        const wchar_t *msg=nova_text(L"无法查看属性：目标文件或文件夹不存在，或已被移动。",L"Unable to show properties: the target file or folder does not exist or was moved.");
+        set_notice(msg);if(!test_mode)error_message(msg);
+        return nova_log_end(span,FALSE,error);
+    }
+    if(test_mode)return nova_log_end(span,TRUE,0);
+    SHELLEXECUTEINFOW sei={0};sei.cbSize=sizeof(sei);sei.fMask=SEE_MASK_INVOKEIDLIST;sei.hwnd=main_window;sei.lpVerb=L"properties";sei.lpFile=target;sei.nShow=SW_SHOW;
+    BOOL ok=ShellExecuteExW(&sei);DWORD error=ok?0:GetLastError();
+    nova_log_write(ok?NOVA_LOG_INFO:NOVA_LOG_WARN,"launcher","app_properties_shell",L"op=%ld item=%lld ok=%d error=%lu",span.id,item->id,ok,error);
+    if(!ok){const wchar_t *msg=nova_text(L"无法打开系统属性窗口。",L"Unable to open the system properties dialog.");set_notice(msg);error_message(msg);}
+    return nova_log_end(span,ok,error);
+}
+static void app_context_menu(HWND hwnd,LPARAM lp){
+    int index=selected_app();if(index<0)return;
+    HMENU m=CreatePopupMenu();if(!m)return;
+    HMENU sub=CreatePopupMenu();
+    if(sub){
+        int other_count=0;
+        for(int row=0;row<space_count;row++){
+            int space_index=workspace_at_row(row);
+            if(space_index>0&&space_index!=active_space){
+                AppendMenuW(sub,MF_STRING,(UINT_PTR)(ID_ADD_TO_SPACE_BASE+space_index),spaces[space_index].name);
+                other_count++;
+            }
+        }
+        if(!other_count)AppendMenuW(sub,MF_STRING|MF_GRAYED,0,nova_text(L"没有其他普通工作区",L"No other launcher workspaces"));
+        AppendMenuW(m,MF_POPUP,(UINT_PTR)sub,nova_text(L"加入到其它工作区",L"Add to other workspace"));
+    }
+    AppendMenuW(m,MF_STRING,ID_PROPERTIES,nova_text(L"查看属性",L"Properties"));
+    AppendMenuW(m,MF_SEPARATOR,0,NULL);
+    AppendMenuW(m,MF_STRING,ID_REMOVE,nova_text(L"从工作区移除",L"Remove from workspace"));
+    POINT p={GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
+    if(p.x==-1&&p.y==-1){
+        int sel=ListView_GetNextItem(app_list,-1,LVNI_SELECTED);
+        RECT r={0};if(sel>=0)ListView_GetItemRect(app_list,sel,&r,LVIR_BOUNDS);
+        p=(POINT){(r.left+r.right)/2,(r.top+r.bottom)/2};ClientToScreen(app_list,&p);
+    }
+    UINT id=TrackPopupMenu(m,TPM_RETURNCMD|TPM_RIGHTBUTTON,p.x,p.y,0,hwnd,NULL);
+    DestroyMenu(m);
+    if(id==ID_REMOVE)remove_app();
+    else if(id==ID_PROPERTIES)show_app_properties();
+    else if(id>=ID_ADD_TO_SPACE_BASE&&id<ID_ADD_TO_SPACE_BASE+MAX_WORKSPACES)copy_app_to_workspace(index,(int)(id-ID_ADD_TO_SPACE_BASE));
 }
 static void end_name_edit(BOOL commit) {
     if(!editing_name)return;
@@ -838,15 +1060,56 @@ static void edit_name(void){if(active_space==0)return;editing_name=TRUE;SetWindo
 static void new_space(void){if(space_count==MAX_WORKSPACES)return;end_name_edit(TRUE);int previous=active_space;active_space=space_count++;ZeroMemory(&spaces[active_space],sizeof(Workspace));spaces[active_space].items_loaded=1;swprintf(spaces[active_space].name,40,nova_text(L"工作区 %d",L"Workspace %d"),space_count);if(!save_config()){space_count--;active_space=previous;return;}refresh_spaces();SetWindowTextW(search_edit,L"");if(files_page)show_workspace_page();refresh_apps();edit_name();}
 static void delete_space(void){
     if(active_space==0||space_count<=1)return;
-    if(MessageBoxW(main_window,nova_text(L"删除当前工作区及其中的启动项？原始文件和应用不会删除。",L"Delete the current workspace and its launch items? Original files and apps will not be deleted."),APP_NAME,MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+    ensure_items(active_space);
+    wchar_t prompt[256];
+    swprintf(prompt,256,nova_text(L"删除工作区「%ls」（共 %d 个启动项）？\n原始文件和应用不会被删除。",L"Delete workspace \"%ls\" (%d launch items)?\nOriginal files and apps will not be deleted."),spaces[active_space].name,spaces[active_space].app_count);
+    if(MessageBoxW(main_window,prompt,APP_NAME,MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)!=IDYES)return;
     Workspace previous[MAX_WORKSPACES];memcpy(previous,spaces,sizeof(previous));int old_count=space_count,old_active=active_space;
     for(int i=active_space;i<space_count-1;i++)spaces[i]=spaces[i+1];
     space_count--;if(active_space>=space_count)active_space=space_count-1;
-    if(!save_config()){memcpy(spaces,previous,sizeof(previous));space_count=old_count;active_space=old_active;return;}refresh_spaces();SetWindowTextW(search_edit,L"");refresh_apps();
+    if(!save_config()){memcpy(spaces,previous,sizeof(previous));space_count=old_count;active_space=old_active;return;}
+    refresh_spaces();SetWindowTextW(search_edit,L"");
+    if(active_space==0)open_file_manager();
+    else refresh_apps();
 }
 
+static BOOL zoom_workspace_wheel(int delta){
+    if(!main_window||!app_list||files_page||!delta)return FALSE;
+    if((delta>0&&workspace_wheel_delta<0)||(delta<0&&workspace_wheel_delta>0))workspace_wheel_delta=0;
+    workspace_wheel_delta+=delta;
+    int steps=0;
+    while(workspace_wheel_delta>=WHEEL_DELTA){steps++;workspace_wheel_delta-=WHEEL_DELTA;}
+    while(workspace_wheel_delta<=-WHEEL_DELTA){steps--;workspace_wheel_delta+=WHEEL_DELTA;}
+    if(!steps)return TRUE;
+    int next=nova_workspace_icon_size_value()+steps*NOVA_WORKSPACE_ICON_STEP;
+    if(next<NOVA_WORKSPACE_ICON_MIN)next=NOVA_WORKSPACE_ICON_MIN;
+    if(next>NOVA_WORKSPACE_ICON_MAX)next=NOVA_WORKSPACE_ICON_MAX;
+    if(next!=nova_workspace_icon_size_value()){
+        nova_workspace_icon_size=next;
+        apply_workspace_icon_spacing();
+        refresh_apps();
+        workspace_size_dirty=TRUE;
+        if(!SetTimer(main_window,WHEEL_SAVE_TIMER,400,NULL)){workspace_size_dirty=FALSE;save_config();}
+        wchar_t msg[128];swprintf(msg,128,nova_text(L"工作区图标大小：%d px（按住 Ctrl 滚轮可调节）",L"Workspace icon size: %d px (hold Ctrl + Wheel to adjust)"),next);
+        set_notice(msg);
+    }
+    return TRUE;
+}
+static BOOL handle_ctrl_wheel(MSG *msg){
+    if(!msg||msg->message!=WM_MOUSEWHEEL||!(GetKeyState(VK_CONTROL)&0x8000))return FALSE;
+    if(!main_window||!IsWindowVisible(main_window)||GetAncestor(msg->hwnd,GA_ROOT)!=main_window)return FALSE;
+    POINT pt={GET_X_LPARAM(msg->lParam),GET_Y_LPARAM(msg->lParam)};
+    int delta=GET_WHEEL_DELTA_WPARAM(msg->wParam);
+    if(files_page&&IsWindowVisible(files_view))return file_manager_ctrl_wheel(pt,delta);
+    if(!files_page&&IsWindowVisible(app_list)){
+        RECT r;GetWindowRect(app_list,&r);
+        if(PtInRect(&r,pt)||msg->hwnd==app_list)return zoom_workspace_wheel(delta);
+    }
+    return FALSE;
+}
 static LRESULT CALLBACK child_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR data){
     (void)id;(void)data;
+    if(hwnd==app_list&&msg==WM_MOUSEWHEEL&&(GetKeyState(VK_CONTROL)&0x8000)&&zoom_workspace_wheel(GET_WHEEL_DELTA_WPARAM(wp)))return 0;
     if(hwnd==app_list&&hold_drag_message(&hold_drag,msg,wp,lp))return 0;
     if(hwnd==space_list){
         if(msg==WM_LBUTTONDOWN){LRESULT hit=SendMessageW(hwnd,LB_ITEMFROMPOINT,0,lp);workspace_drag_from=HIWORD(hit)?-1:LOWORD(hit);workspace_drag_to=workspace_drag_from;workspace_drag_point=(POINT){GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};workspace_dragging=FALSE;
@@ -866,7 +1129,7 @@ static LRESULT CALLBACK child_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,UINT_P
         if(msg==WM_CONTEXTMENU){POINT p={GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};int row=(int)SendMessageW(hwnd,LB_GETCURSEL,0,0);if(p.x==-1&&p.y==-1){RECT r;GetWindowRect(hwnd,&r);p=(POINT){r.left,r.top+px(22)};}else{POINT q=p;ScreenToClient(hwnd,&q);LRESULT hit=SendMessageW(hwnd,LB_ITEMFROMPOINT,0,MAKELPARAM(q.x,q.y));if(HIWORD(hit))return 0;row=LOWORD(hit);}workspace_order_menu(row,p);return 0;}
         if((msg==WM_KEYDOWN||msg==WM_SYSKEYDOWN)&&(GetKeyState(VK_MENU)&0x8000)&&(wp==VK_UP||wp==VK_DOWN)){int row=workspace_row(active_space);workspace_reorder(row,row+(wp==VK_UP?-1:1));return 0;}
     }
-    if(hwnd==pin_button||hwnd==desktop_button||hwnd==settings_button||hwnd==new_button||hwnd==sidebar_button||hwnd==minimize_button||hwnd==maximize_button||hwnd==close_button){
+    if(hwnd==pin_button||hwnd==desktop_button||hwnd==settings_button||hwnd==new_button||hwnd==sidebar_button||hwnd==minimize_button||hwnd==maximize_button||hwnd==close_button||hwnd==add_button||hwnd==folder_button||hwnd==launch_button){
         if(msg==WM_MOUSEMOVE&&hover_button!=hwnd){hover_button=hwnd;TRACKMOUSEEVENT t={sizeof(t),TME_LEAVE,hwnd,0};TrackMouseEvent(&t);InvalidateRect(hwnd,NULL,TRUE);}
         if(msg==WM_MOUSELEAVE){if(hover_button==hwnd)hover_button=NULL;InvalidateRect(hwnd,NULL,TRUE);}
     }
@@ -918,10 +1181,13 @@ static LRESULT CALLBACK child_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,UINT_P
         if(msg==WM_KEYDOWN&&wp==VK_RETURN){SendMessageW(main_window,WM_COMMAND,MAKEWPARAM(ID_SYSTEM_DASHBOARD,BN_CLICKED),(LPARAM)hwnd);return 0;}
     }
     if(msg==WM_DROPFILES){handle_drop((HDROP)wp);return 0;}
+    if((hwnd==search_edit||hwnd==name_edit)&&msg==WM_CHAR&&(wp==L'\r'||wp==VK_ESCAPE))return 0;
     if(msg==WM_KEYDOWN){
         if(wp==VK_F11){set_pinned(!pinned);return 0;}
         if(wp=='B'&&(GetKeyState(VK_CONTROL)&0x8000)){set_sidebar_collapsed(!sidebar_collapsed);return 0;}
         if(wp=='K'&&(GetKeyState(VK_CONTROL)&0x8000)){SetFocus(search_edit);return 0;}
+        if(hwnd==search_edit&&wp==VK_ESCAPE){if(GetWindowTextLengthW(search_edit)>0)SetWindowTextW(search_edit,L"");else SetFocus(app_list);return 0;}
+        if(hwnd==search_edit&&wp==VK_RETURN){if(ListView_GetItemCount(app_list)>0){ListView_SetItemState(app_list,0,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);SetFocus(app_list);}return 0;}
         if(hwnd==name_edit&&wp==VK_RETURN){end_name_edit(TRUE);return 0;}
         if(hwnd==name_edit&&wp==VK_ESCAPE){end_name_edit(FALSE);return 0;}
         if(hwnd==app_list&&wp==VK_RETURN){open_app();return 0;}
@@ -1052,12 +1318,247 @@ static void monitor_settings(void){
     KillTimer(main_window,STATS_TIMER);SetTimer(main_window,STATS_TIMER,monitor.interval,NULL);
     sample_stats();layout_controls();InvalidateRect(system_dashboard,NULL,FALSE);
 }
+enum { AD_THEME=4201,AD_UI_FONT,AD_UI_SIZE,AD_UI_MEDIUM,AD_TERM_FONT,AD_TERM_SIZE,AD_WS_ICON_SIZE,AD_FM_ICON_SIZE,AD_PREVIEW,AD_RESET };
+typedef struct AppearanceDraft {
+    BOOL light_theme;
+    wchar_t font_family[32];
+    int font_size;
+    BOOL font_medium;
+    wchar_t terminal_font_family[32];
+    int terminal_font_size;
+    int workspace_icon_size;
+    int files_icon_size;
+} AppearanceDraft;
+typedef struct FontEnumList {
+    wchar_t names[256][32];
+    int count;
+    BOOL monospace_only;
+} FontEnumList;
+static int cmp_font_name(const void *a,const void *b){return _wcsicmp((const wchar_t*)a,(const wchar_t*)b);}
+static int CALLBACK enum_font_family_proc(const LOGFONTW *lf,const TEXTMETRICW *tm,DWORD type,LPARAM lp){
+    (void)tm;(void)type;
+    FontEnumList *list=(FontEnumList*)lp;
+    if(!lf||!lf->lfFaceName[0]||lf->lfFaceName[0]==L'@'||lf->lfCharSet==SYMBOL_CHARSET)return 1;
+    if(list->monospace_only&&!(lf->lfPitchAndFamily&FIXED_PITCH))return 1;
+    for(int i=0;i<list->count;i++)if(!lstrcmpiW(list->names[i],lf->lfFaceName))return 1;
+    if(list->count<256)lstrcpynW(list->names[list->count++],lf->lfFaceName,32);
+    return 1;
+}
+static void populate_font_combo(HWND combo,BOOL monospace_only,const wchar_t *current,const wchar_t *fallback){
+    FontEnumList *list=calloc(1,sizeof(*list));if(!list)return;
+    HDC dc=GetDC(NULL);
+    if(dc){LOGFONTW query={0};query.lfCharSet=DEFAULT_CHARSET;list->monospace_only=monospace_only;EnumFontFamiliesExW(dc,&query,enum_font_family_proc,(LPARAM)list,0);ReleaseDC(NULL,dc);}
+    if(list->count>1)qsort(list->names,(size_t)list->count,sizeof(list->names[0]),cmp_font_name);
+    BOOL has_fallback=FALSE,has_current=FALSE;
+    for(int i=0;i<list->count;i++){
+        if(!lstrcmpiW(list->names[i],fallback))has_fallback=TRUE;
+        if(current&&current[0]&&!lstrcmpiW(list->names[i],current))has_current=TRUE;
+    }
+    if(!has_fallback&&list->count<256){lstrcpynW(list->names[list->count++],fallback,32);qsort(list->names,(size_t)list->count,sizeof(list->names[0]),cmp_font_name);}
+    if(current&&current[0]&&!has_current&&list->count<256){lstrcpynW(list->names[list->count++],current,32);qsort(list->names,(size_t)list->count,sizeof(list->names[0]),cmp_font_name);}
+    SendMessageW(combo,CB_RESETCONTENT,0,0);
+    int select_index=0;
+    for(int i=0;i<list->count;i++){
+        SendMessageW(combo,CB_ADDSTRING,0,(LPARAM)list->names[i]);
+        if(current&&current[0]&&!lstrcmpiW(list->names[i],current))select_index=i;
+    }
+    SendMessageW(combo,CB_SETCURSEL,select_index,0);
+    free(list);
+}
+static void select_combo_by_text(HWND combo,const wchar_t *value){
+    int n=(int)SendMessageW(combo,CB_GETCOUNT,0,0);
+    for(int i=0;i<n;i++){wchar_t item[64];SendMessageW(combo,CB_GETLBTEXT,i,(LPARAM)item);if(!lstrcmpiW(item,value)){SendMessageW(combo,CB_SETCURSEL,i,0);return;}}
+}
+static const int files_icon_stops[]={16,24,32,40,48,64,80,96,112,128};
+static int files_icon_stop_index(int size){
+    int count=(int)(sizeof(files_icon_stops)/sizeof(files_icon_stops[0]));
+    int best=0;
+    for(int i=0;i<count;i++)if(abs(files_icon_stops[i]-size)<abs(files_icon_stops[best]-size))best=i;
+    return best;
+}
+static void appearance_sync_draft(HWND dialog,AppearanceDraft *draft){
+    int t=(int)SendDlgItemMessageW(dialog,AD_THEME,CB_GETCURSEL,0,0);
+    draft->light_theme=(t==1);
+    int ui_idx=(int)SendDlgItemMessageW(dialog,AD_UI_FONT,CB_GETCURSEL,0,0);
+    if(ui_idx>=0)SendDlgItemMessageW(dialog,AD_UI_FONT,CB_GETLBTEXT,ui_idx,(LPARAM)draft->font_family);
+    int ui_sz=(int)SendDlgItemMessageW(dialog,AD_UI_SIZE,CB_GETCURSEL,0,0);
+    if(ui_sz>=0&&ui_sz<=NOVA_UI_FONT_MAX-NOVA_UI_FONT_MIN)draft->font_size=NOVA_UI_FONT_MIN+ui_sz;
+    draft->font_medium=SendDlgItemMessageW(dialog,AD_UI_MEDIUM,BM_GETCHECK,0,0)==BST_CHECKED;
+    int tm_idx=(int)SendDlgItemMessageW(dialog,AD_TERM_FONT,CB_GETCURSEL,0,0);
+    if(tm_idx>=0)SendDlgItemMessageW(dialog,AD_TERM_FONT,CB_GETLBTEXT,tm_idx,(LPARAM)draft->terminal_font_family);
+    int tm_sz=(int)SendDlgItemMessageW(dialog,AD_TERM_SIZE,CB_GETCURSEL,0,0);
+    if(tm_sz>=0&&tm_sz<=NOVA_TERM_FONT_MAX-NOVA_TERM_FONT_MIN)draft->terminal_font_size=NOVA_TERM_FONT_MIN+tm_sz;
+    int ws_sz=(int)SendDlgItemMessageW(dialog,AD_WS_ICON_SIZE,CB_GETCURSEL,0,0);
+    if(ws_sz>=0){int val=NOVA_WORKSPACE_ICON_MIN+ws_sz*NOVA_WORKSPACE_ICON_STEP;if(val<=NOVA_WORKSPACE_ICON_MAX)draft->workspace_icon_size=val;}
+    int fm_sz=(int)SendDlgItemMessageW(dialog,AD_FM_ICON_SIZE,CB_GETCURSEL,0,0);
+    if(fm_sz>=0&&fm_sz<(int)(sizeof(files_icon_stops)/sizeof(files_icon_stops[0])))draft->files_icon_size=files_icon_stops[fm_sz];
+    InvalidateRect(GetDlgItem(dialog,AD_PREVIEW),NULL,FALSE);
+}
+static void appearance_draw_preview(DRAWITEMSTRUCT *draw,const AppearanceDraft *draft){
+    HDC dc=draw->hDC;RECT r=draw->rcItem;BOOL light=draft->light_theme;
+    HBRUSH bg=CreateSolidBrush(nova_theme_bg_for(light)),panel_b=CreateSolidBrush(nova_theme_panel_for(light));
+    HBRUSH border=CreateSolidBrush(nova_theme_border_for(light)),accent=CreateSolidBrush(nova_theme_accent_for(light));
+    HBRUSH term_bg=CreateSolidBrush(RGB(14,19,29));
+    if(bg){FillRect(dc,&r,bg);DeleteObject(bg);}
+    int mid=(r.top+r.bottom*2)/3;
+    RECT card={r.left+px(8),r.top+px(8),r.right-px(8),mid-px(4)};
+    if(panel_b){FillRect(dc,&card,panel_b);DeleteObject(panel_b);}
+    if(border){FrameRect(dc,&card,border);}
+    HFONT title_f=nova_create_ui_font_spec(dpi,17,FW_SEMIBOLD,draft->font_family,draft->font_size,draft->font_medium);
+    HFONT body_f=nova_create_ui_font_spec(dpi,15,FW_NORMAL,draft->font_family,draft->font_size,draft->font_medium);
+    HFONT small_f=nova_create_ui_font_spec(dpi,12,FW_NORMAL,draft->font_family,draft->font_size,draft->font_medium);
+    HFONT term_f=nova_create_terminal_font_spec(dpi,FALSE,draft->terminal_font_family,draft->terminal_font_size);
+    RECT btn={card.right-px(88),card.top+px(10),card.right-px(10),card.top+px(36)};
+    if(accent){FillRect(dc,&btn,accent);DeleteObject(accent);}
+    text(dc,nova_text(L"主按钮",L"Primary"),btn,body_f?body_f:body_font,nova_theme_primary_text_for(light),DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
+    text(dc,nova_text(L"护眼主题与字体预览",L"Theme & font preview"),box(card.left+px(12),card.top+px(8),card.right-card.left-px(110),px(26)),title_f?title_f:body_font,nova_theme_text_for(light),DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
+    text(dc,nova_text(L"工作区与文件列表：柔和低眩光配色 AaBbCc 123",L"Workspace & files: soft low-glare palette AaBbCc 123"),box(card.left+px(12),card.top+px(38),card.right-card.left-px(24),px(24)),body_f?body_f:body_font,nova_theme_text_for(light),DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
+    wchar_t meta[160];swprintf(meta,160,nova_text(L"%ls · %d px%ls · 工作区图标 %d px · 文件图标 %d px",L"%ls · %d px%ls · Workspace icon %d px · Files %d px"),draft->font_family,draft->font_size,draft->font_medium?nova_text(L" · 偏粗",L" · Medium"):L"",draft->workspace_icon_size,draft->files_icon_size);
+    text(dc,meta,box(card.left+px(12),card.bottom-px(22),card.right-card.left-px(24),px(18)),small_f?small_f:small_font,nova_theme_muted_for(light),DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
+    RECT term={r.left+px(8),mid+px(2),r.right-px(8),r.bottom-px(8)};
+    if(term_bg){FillRect(dc,&term,term_bg);DeleteObject(term_bg);}
+    wchar_t tline[96];swprintf(tline,96,L"$ ssh dev@host  # %ls %dpx",draft->terminal_font_family,draft->terminal_font_size);
+    text(dc,tline,box(term.left+px(10),term.top+px(2),term.right-term.left-px(20),term.bottom-term.top-px(4)),term_f?term_f:body_font,RGB(236,241,249),DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
+    if(border){FrameRect(dc,&r,border);DeleteObject(border);}
+    if(title_f)DeleteObject(title_f);
+    if(body_f)DeleteObject(body_f);
+    if(small_f)DeleteObject(small_f);
+    if(term_f)DeleteObject(term_f);
+}
+static INT_PTR CALLBACK appearance_dialog_proc(HWND dialog,UINT message,WPARAM wp,LPARAM lp){
+    AppearanceDraft *draft=(AppearanceDraft*)GetWindowLongPtrW(dialog,DWLP_USER);
+    if(message==WM_INITDIALOG){
+        draft=(AppearanceDraft*)lp;SetWindowLongPtrW(dialog,DWLP_USER,(LONG_PTR)draft);
+        SetWindowTextW(dialog,nova_text(L"字体与外观设置",L"Fonts & appearance settings"));
+        monitor_control(dialog,L"STATIC",nova_text(L"主题模式",L"Theme"),0,-1,10,12,82,12);
+        HWND theme_cb=monitor_control(dialog,L"COMBOBOX",L"",WS_TABSTOP|CBS_DROPDOWNLIST|WS_VSCROLL,AD_THEME,96,9,228,70);
+        SendMessageW(theme_cb,CB_ADDSTRING,0,(LPARAM)nova_text(L"黑夜（暗色）",L"Dark (Night)"));
+        SendMessageW(theme_cb,CB_ADDSTRING,0,(LPARAM)nova_text(L"白天（护眼亮色）",L"Light (Eye-friendly)"));
+        SendMessageW(theme_cb,CB_SETCURSEL,draft->light_theme?1:0,0);
+        monitor_control(dialog,L"STATIC",nova_text(L"界面字体",L"Interface font"),0,-1,10,34,82,12);
+        HWND ui_font_cb=monitor_control(dialog,L"COMBOBOX",L"",WS_TABSTOP|CBS_DROPDOWNLIST|WS_VSCROLL,AD_UI_FONT,96,31,228,140);
+        populate_font_combo(ui_font_cb,FALSE,draft->font_family,NOVA_FONT_FAMILY_DEFAULT);
+        monitor_control(dialog,L"STATIC",nova_text(L"界面字号",L"Interface size"),0,-1,10,56,82,12);
+        HWND ui_size_cb=monitor_control(dialog,L"COMBOBOX",L"",WS_TABSTOP|CBS_DROPDOWNLIST|WS_VSCROLL,AD_UI_SIZE,96,53,88,130);
+        for(int s=NOVA_UI_FONT_MIN;s<=NOVA_UI_FONT_MAX;s++){wchar_t label[32];swprintf(label,32,s==NOVA_UI_FONT_DEFAULT?nova_text(L"%d px（默认）",L"%d px (default)"):L"%d px",s);SendMessageW(ui_size_cb,CB_ADDSTRING,0,(LPARAM)label);}
+        SendMessageW(ui_size_cb,CB_SETCURSEL,draft->font_size-NOVA_UI_FONT_MIN,0);
+        HWND med=monitor_control(dialog,L"BUTTON",nova_text(L"界面文字适度加粗",L"Medium font weight"),WS_TABSTOP|BS_AUTOCHECKBOX,AD_UI_MEDIUM,196,54,128,14);
+        SendMessageW(med,BM_SETCHECK,draft->font_medium?BST_CHECKED:BST_UNCHECKED,0);
+        monitor_control(dialog,L"STATIC",nova_text(L"终端字体",L"Terminal font"),0,-1,10,78,82,12);
+        HWND term_font_cb=monitor_control(dialog,L"COMBOBOX",L"",WS_TABSTOP|CBS_DROPDOWNLIST|WS_VSCROLL,AD_TERM_FONT,96,75,228,140);
+        populate_font_combo(term_font_cb,TRUE,draft->terminal_font_family,NOVA_TERM_FONT_FAMILY_DEFAULT);
+        monitor_control(dialog,L"STATIC",nova_text(L"终端字号",L"Terminal size"),0,-1,10,100,82,12);
+        HWND term_size_cb=monitor_control(dialog,L"COMBOBOX",L"",WS_TABSTOP|CBS_DROPDOWNLIST|WS_VSCROLL,AD_TERM_SIZE,96,97,88,130);
+        for(int s=NOVA_TERM_FONT_MIN;s<=NOVA_TERM_FONT_MAX;s++){wchar_t label[32];swprintf(label,32,s==NOVA_TERM_FONT_DEFAULT?nova_text(L"%d px（默认）",L"%d px (default)"):L"%d px",s);SendMessageW(term_size_cb,CB_ADDSTRING,0,(LPARAM)label);}
+        SendMessageW(term_size_cb,CB_SETCURSEL,draft->terminal_font_size-NOVA_TERM_FONT_MIN,0);
+        monitor_control(dialog,L"STATIC",nova_text(L"工作区图标",L"Workspace icons"),0,-1,10,122,82,12);
+        HWND ws_icon_cb=monitor_control(dialog,L"COMBOBOX",L"",WS_TABSTOP|CBS_DROPDOWNLIST|WS_VSCROLL,AD_WS_ICON_SIZE,96,119,88,130);
+        for(int s=NOVA_WORKSPACE_ICON_MIN;s<=NOVA_WORKSPACE_ICON_MAX;s+=NOVA_WORKSPACE_ICON_STEP){wchar_t label[32];swprintf(label,32,s==NOVA_WORKSPACE_ICON_DEFAULT?nova_text(L"%d px（默认）",L"%d px (default)"):L"%d px",s);SendMessageW(ws_icon_cb,CB_ADDSTRING,0,(LPARAM)label);}
+        SendMessageW(ws_icon_cb,CB_SETCURSEL,(draft->workspace_icon_size-NOVA_WORKSPACE_ICON_MIN)/NOVA_WORKSPACE_ICON_STEP,0);
+        monitor_control(dialog,L"STATIC",nova_text(L"文件大小",L"Files size"),0,-1,196,122,48,12);
+        HWND fm_icon_cb=monitor_control(dialog,L"COMBOBOX",L"",WS_TABSTOP|CBS_DROPDOWNLIST|WS_VSCROLL,AD_FM_ICON_SIZE,246,119,82,130);
+        for(unsigned i=0;i<sizeof(files_icon_stops)/sizeof(files_icon_stops[0]);i++){wchar_t label[32];swprintf(label,32,files_icon_stops[i]==NOVA_FILES_ICON_DEFAULT?nova_text(L"%d px（默认）",L"%d px (default)"):L"%d px",files_icon_stops[i]);SendMessageW(fm_icon_cb,CB_ADDSTRING,0,(LPARAM)label);}
+        SendMessageW(fm_icon_cb,CB_SETCURSEL,files_icon_stop_index(draft->files_icon_size),0);
+        monitor_control(dialog,L"STATIC",nova_text(L"实时预览（也可在工作区/目录中按住 Ctrl 滚动滚轮调大小）",L"Live preview (or hold Ctrl + Mouse Wheel in Workspaces / Files)"),0,-1,10,144,318,12);
+        monitor_control(dialog,L"STATIC",L"",SS_OWNERDRAW,AD_PREVIEW,10,158,318,94);
+        monitor_control(dialog,L"BUTTON",nova_text(L"恢复默认",L"Reset defaults"),WS_TABSTOP,AD_RESET,10,262,96,17);
+        monitor_control(dialog,L"BUTTON",nova_text(L"保存",L"Save"),WS_TABSTOP|BS_DEFPUSHBUTTON,IDOK,222,262,50,17);
+        monitor_control(dialog,L"BUTTON",nova_text(L"取消",L"Cancel"),WS_TABSTOP,IDCANCEL,278,262,50,17);
+        return TRUE;
+    }
+    if(message==WM_CLOSE){EndDialog(dialog,IDCANCEL);return TRUE;}
+    if(message==WM_DRAWITEM&&draft&&((DRAWITEMSTRUCT*)lp)->CtlID==AD_PREVIEW){appearance_draw_preview((DRAWITEMSTRUCT*)lp,draft);return TRUE;}
+    if(message!=WM_COMMAND||!draft)return FALSE;
+    int id=LOWORD(wp);
+    if(id==IDCANCEL){EndDialog(dialog,IDCANCEL);return TRUE;}
+    if(id==IDOK){appearance_sync_draft(dialog,draft);EndDialog(dialog,IDOK);return TRUE;}
+    if(id==AD_RESET){
+        lstrcpyW(draft->font_family,NOVA_FONT_FAMILY_DEFAULT);draft->font_size=NOVA_UI_FONT_DEFAULT;draft->font_medium=FALSE;
+        lstrcpyW(draft->terminal_font_family,NOVA_TERM_FONT_FAMILY_DEFAULT);draft->terminal_font_size=NOVA_TERM_FONT_DEFAULT;
+        draft->workspace_icon_size=NOVA_WORKSPACE_ICON_DEFAULT;draft->files_icon_size=NOVA_FILES_ICON_DEFAULT;
+        select_combo_by_text(GetDlgItem(dialog,AD_UI_FONT),draft->font_family);
+        SendDlgItemMessageW(dialog,AD_UI_SIZE,CB_SETCURSEL,draft->font_size-NOVA_UI_FONT_MIN,0);
+        SendDlgItemMessageW(dialog,AD_UI_MEDIUM,BM_SETCHECK,BST_UNCHECKED,0);
+        select_combo_by_text(GetDlgItem(dialog,AD_TERM_FONT),draft->terminal_font_family);
+        SendDlgItemMessageW(dialog,AD_TERM_SIZE,CB_SETCURSEL,draft->terminal_font_size-NOVA_TERM_FONT_MIN,0);
+        SendDlgItemMessageW(dialog,AD_WS_ICON_SIZE,CB_SETCURSEL,(draft->workspace_icon_size-NOVA_WORKSPACE_ICON_MIN)/NOVA_WORKSPACE_ICON_STEP,0);
+        SendDlgItemMessageW(dialog,AD_FM_ICON_SIZE,CB_SETCURSEL,files_icon_stop_index(draft->files_icon_size),0);
+        InvalidateRect(GetDlgItem(dialog,AD_PREVIEW),NULL,FALSE);return TRUE;
+    }
+    if((id==AD_THEME||id==AD_UI_FONT||id==AD_UI_SIZE||id==AD_TERM_FONT||id==AD_TERM_SIZE||id==AD_WS_ICON_SIZE||id==AD_FM_ICON_SIZE)&&HIWORD(wp)==CBN_SELCHANGE){appearance_sync_draft(dialog,draft);return TRUE;}
+    if(id==AD_UI_MEDIUM&&HIWORD(wp)==BN_CLICKED){appearance_sync_draft(dialog,draft);return TRUE;}
+    return FALSE;
+}
+static void appearance_settings(void){
+    struct {DLGTEMPLATE dialog;WORD menu,window_class,title;} definition={0};
+    definition.dialog.style=WS_POPUP|WS_CAPTION|WS_SYSMENU|DS_MODALFRAME|DS_CENTER;
+    definition.dialog.cx=340;definition.dialog.cy=290;
+    AppearanceDraft draft={0};
+    draft.light_theme=nova_light_theme;
+    lstrcpynW(draft.font_family,nova_ui_font_name(),32);
+    draft.font_size=nova_ui_font_size();
+    draft.font_medium=nova_font_medium;
+    lstrcpynW(draft.terminal_font_family,nova_terminal_font_name(),32);
+    draft.terminal_font_size=nova_terminal_font_size_value();
+    draft.workspace_icon_size=nova_workspace_icon_size_value();
+    draft.files_icon_size=nova_files_icon_size_value();
+    AppearanceDraft previous=draft;
+    INT_PTR result=DialogBoxIndirectParamW(GetModuleHandleW(NULL),&definition.dialog,main_window,appearance_dialog_proc,(LPARAM)&draft);
+    if(result!=IDOK)return;
+    BOOL theme_changed=(draft.light_theme!=previous.light_theme);
+    BOOL font_changed=lstrcmpW(draft.font_family,previous.font_family)!=0||draft.font_size!=previous.font_size||draft.font_medium!=previous.font_medium||lstrcmpW(draft.terminal_font_family,previous.terminal_font_family)!=0||draft.terminal_font_size!=previous.terminal_font_size;
+    BOOL ws_icon_changed=draft.workspace_icon_size!=previous.workspace_icon_size;
+    BOOL files_icon_changed=draft.files_icon_size!=previous.files_icon_size;
+    if(!theme_changed&&!font_changed&&!ws_icon_changed&&!files_icon_changed)return;
+    lstrcpynW(nova_font_family,draft.font_family,32);
+    nova_font_size=draft.font_size;
+    nova_font_medium=draft.font_medium;
+    lstrcpynW(nova_terminal_font_family,draft.terminal_font_family,32);
+    nova_terminal_font_size=draft.terminal_font_size;
+    nova_workspace_icon_size=draft.workspace_icon_size;
+    nova_files_icon_size=draft.files_icon_size;
+    BOOL saved=TRUE;
+    if(theme_changed){
+        /* apply_theme persists all settings when LightTheme changes. */
+        BOOL prev_light=nova_light_theme;
+        nova_light_theme=draft.light_theme;
+        saved=save_config();
+        nova_light_theme=prev_light;
+    }else saved=save_config();
+    if(!saved){
+        lstrcpynW(nova_font_family,previous.font_family,32);
+        nova_font_size=previous.font_size;nova_font_medium=previous.font_medium;
+        lstrcpynW(nova_terminal_font_family,previous.terminal_font_family,32);
+        nova_terminal_font_size=previous.terminal_font_size;
+        nova_workspace_icon_size=previous.workspace_icon_size;
+        nova_files_icon_size=previous.files_icon_size;
+        error_message(nova_text(L"无法保存字体与外观设置，原配置已恢复。",L"Unable to save font and appearance settings; previous settings restored."));
+        return;
+    }
+    nova_log_write(NOVA_LOG_INFO,"app","appearance_updated",L"light=%d ui_size=%d medium=%d term_size=%d ws_icon=%d files_icon=%d",draft.light_theme,nova_font_size,nova_font_medium,nova_terminal_font_size,nova_workspace_icon_size,nova_files_icon_size);
+    if(font_changed){
+        create_fonts();
+        apply_fonts_to_window();
+    }
+    if(ws_icon_changed){
+        apply_workspace_icon_spacing();
+        refresh_apps();
+    }
+    if((font_changed||files_icon_changed)&&files_page&&!theme_changed)file_manager_appearance_changed();
+    if(theme_changed)apply_theme(draft.light_theme);
+    else set_notice(nova_text(L"字体、图标大小与外观设置已保存并立即生效。",L"Font, icon size, and appearance settings saved and applied."));
+}
 static void settings_menu(void){
     startup_enabled=read_startup();HMENU menu=CreatePopupMenu();
     HMENU language=CreatePopupMenu();
     AppendMenuW(language,MF_STRING|(!nova_english?MF_CHECKED:0),ID_LANGUAGE_ZH,L"简体中文");
     AppendMenuW(language,MF_STRING|(nova_english?MF_CHECKED:0),ID_LANGUAGE_EN,L"English");
     AppendMenuW(menu,MF_POPUP,(UINT_PTR)language,nova_text(L"语言",L"Language"));
+    HMENU theme=CreatePopupMenu();
+    AppendMenuW(theme,MF_STRING|(!nova_light_theme?MF_CHECKED:0),ID_THEME_DARK,nova_text(L"黑夜（暗色）",L"Dark (Night)"));
+    AppendMenuW(theme,MF_STRING|(nova_light_theme?MF_CHECKED:0),ID_THEME_LIGHT,nova_text(L"白天（护眼亮色）",L"Light (Eye-friendly)"));
+    AppendMenuW(menu,MF_POPUP,(UINT_PTR)theme,nova_text(L"主题",L"Theme"));
+    AppendMenuW(menu,MF_STRING,ID_APPEARANCE_SETTINGS,nova_text(L"字体与外观…",L"Fonts & appearance…"));
     AppendMenuW(menu,MF_STRING|(startup_enabled?MF_CHECKED:0),ID_STARTUP,nova_text(L"开机启动",L"Start with Windows"));
     AppendMenuW(menu,MF_STRING,ID_BATCH_TASKS,nova_text(L"批量任务…",L"Batch tasks…"));
     AppendMenuW(menu,MF_STRING,ID_SYNC_MANAGER,nova_text(L"设备与同步…",L"Devices and synchronization…"));
@@ -1124,29 +1625,29 @@ static LRESULT CALLBACK window_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
     switch(msg){
     case WM_CREATE:{
         main_window=hwnd;HDC dc=GetDC(hwnd);dpi=GetDeviceCaps(dc,LOGPIXELSX);ReleaseDC(hwnd,dc);create_fonts();
-        space_list=control(L"LISTBOX",nova_text(L"工作区",L"Workspaces"),LBS_NOTIFY|LBS_OWNERDRAWFIXED|LBS_HASSTRINGS|WS_VSCROLL,ID_SPACES);SendMessageW(space_list,LB_SETITEMHEIGHT,0,px(44));
+        space_list=control(L"LISTBOX",nova_text(L"工作区",L"Workspaces"),LBS_NOTIFY|LBS_OWNERDRAWFIXED|LBS_HASSTRINGS|WS_VSCROLL,ID_SPACES);SendMessageW(space_list,LB_SETITEMHEIGHT,0,px(max(44,nova_ui_font_size()*2+12)));
         system_dashboard=button(nova_text(L"打开 Windows 任务管理器",L"Open Windows Task Manager"),ID_SYSTEM_DASHBOARD);
         dashboard_description[0]=0;stats_baseline=FALSE;
         new_button=button(nova_text(L"新建工作区",L"New workspace"),ID_NEW);
         sidebar_button=button(sidebar_collapsed?nova_text(L"展开侧边栏 (Ctrl+B)",L"Expand sidebar (Ctrl+B)"):nova_text(L"折叠侧边栏 (Ctrl+B)",L"Collapse sidebar (Ctrl+B)"),ID_SIDEBAR);
         startup_enabled=read_startup();settings_button=button(nova_text(L"设置",L"Settings"),ID_SETTINGS);pin_button=button(nova_text(L"窗口置顶 (F11)",L"Always on top (F11)"),ID_PIN);desktop_button=button(nova_text(L"放到桌面",L"Place on desktop"),ID_DESKTOP);
         minimize_button=button(nova_text(L"最小化",L"Minimize"),ID_MINIMIZE);maximize_button=button(nova_text(L"最大化",L"Maximize"),ID_MAXIMIZE);close_button=button(nova_text(L"关闭",L"Close"),ID_CLOSE);
-        search_edit=control(L"EDIT",L"",ES_AUTOHSCROLL,ID_SEARCH);SendMessageW(search_edit,EM_SETCUEBANNER,TRUE,(LPARAM)nova_text(L"搜索当前工作区  Ctrl+K",L"Search this workspace  Ctrl+K"));SendMessageW(search_edit,EM_SETLIMITTEXT,127,0);
+        search_edit=control(L"EDIT",L"",ES_AUTOHSCROLL,ID_SEARCH);SendMessageW(search_edit,EM_SETCUEBANNER,TRUE,(LPARAM)nova_text(L"搜索当前工作区  Ctrl+K",L"Search this workspace  Ctrl+K"));SendMessageW(search_edit,EM_SETLIMITTEXT,127,0);SendMessageW(search_edit,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELPARAM(px(8),px(8)));
         add_button=button(nova_text(L"添加文件",L"Add file"),ID_ADD);folder_button=button(nova_text(L"添加文件夹",L"Add folder"),ID_FOLDER);launch_button=button(nova_text(L"全部启动",L"Launch all"),ID_LAUNCH_ALL);
         app_list=control(WC_LISTVIEWW,nova_text(L"工作区启动项",L"Workspace launch items"),LVS_ICON|LVS_AUTOARRANGE|LVS_SINGLESEL|LVS_SHOWSELALWAYS,ID_APPS);
         hold_drag_init(&hold_drag,app_list,space_list,moved_item,NULL);
-        ListView_SetBkColor(app_list,BG);ListView_SetTextBkColor(app_list,BG);ListView_SetTextColor(app_list,TEXT);ListView_SetExtendedListViewStyle(app_list,LVS_EX_DOUBLEBUFFER|LVS_EX_INFOTIP);ListView_SetIconSpacing(app_list,px(136),px(112));SetWindowTheme(app_list,L"DarkMode_Explorer",NULL);
-        name_edit=control(L"EDIT",L"",ES_AUTOHSCROLL,ID_NAME);SendMessageW(name_edit,EM_SETLIMITTEXT,39,0);ShowWindow(name_edit,SW_HIDE);
+        ListView_SetBkColor(app_list,BG);ListView_SetTextBkColor(app_list,BG);ListView_SetTextColor(app_list,TEXT);ListView_SetExtendedListViewStyle(app_list,LVS_EX_DOUBLEBUFFER|LVS_EX_INFOTIP);apply_workspace_icon_spacing();SetWindowTheme(app_list,nova_light_theme?L"Explorer":L"DarkMode_Explorer",NULL);
+        name_edit=control(L"EDIT",L"",ES_AUTOHSCROLL,ID_NAME);SendMessageW(name_edit,EM_SETLIMITTEXT,39,0);SendMessageW(name_edit,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELPARAM(px(8),px(8)));ShowWindow(name_edit,SW_HIDE);
         HWND children[]={space_list,system_dashboard,new_button,sidebar_button,settings_button,pin_button,desktop_button,minimize_button,maximize_button,close_button,search_edit,add_button,folder_button,launch_button,app_list,name_edit};
         for(unsigned i=0;i<sizeof(children)/sizeof(children[0]);i++){SetWindowSubclass(children[i],child_proc,1,0);DragAcceptFiles(children[i],TRUE);}DragAcceptFiles(hwnd,TRUE);
         tooltip=CreateWindowExW(WS_EX_TOPMOST,TOOLTIPS_CLASSW,NULL,WS_POPUP|TTS_ALWAYSTIP|TTS_NOPREFIX,CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,hwnd,NULL,GetModuleHandleW(NULL),NULL);
-        add_tooltip(desktop_button,nova_text(L"桌面围栏 / 恢复普通窗口",L"Desktop fence / restore normal window"));add_tooltip(pin_button,nova_text(L"置顶 / 取消置顶 (F11)",L"Always on top / unpin (F11)"));add_tooltip(settings_button,nova_text(L"设置：硬件监控、设备同步、批量任务、语言、开机启动、工作区管理",L"Settings: hardware monitor, device sync, batch tasks, language, startup, and workspace management"));add_tooltip(new_button,nova_text(L"新建工作区（最多 8 个）",L"New workspace (up to 8)"));
+        add_tooltip(desktop_button,nova_text(L"桌面围栏 / 恢复普通窗口",L"Desktop fence / restore normal window"));add_tooltip(pin_button,nova_text(L"置顶 / 取消置顶 (F11)",L"Always on top / unpin (F11)"));add_tooltip(settings_button,nova_text(L"设置（外观、任务、同步、监控与工作区）",L"Settings (appearance, tasks, sync, monitor, workspaces)"));add_tooltip(new_button,nova_text(L"新建工作区（最多 8 个）",L"New workspace (up to 8)"));
         add_tooltip(sidebar_button,sidebar_collapsed?nova_text(L"展开侧边栏 (Ctrl+B)",L"Expand sidebar (Ctrl+B)"):nova_text(L"折叠侧边栏 (Ctrl+B)",L"Collapse sidebar (Ctrl+B)"));
         add_tooltip(launch_button,nova_text(L"将当前工作区的每个项目各打开一次",L"Open every item in this workspace once"));
         add_tooltip(minimize_button,nova_text(L"最小化",L"Minimize"));add_tooltip(maximize_button,nova_text(L"最大化 / 还原",L"Maximize / restore"));add_tooltip(close_button,nova_text(L"关闭",L"Close"));
         refresh_spaces();refresh_apps();layout_controls();sample_stats();SetTimer(hwnd,STATS_TIMER,monitor.interval,NULL);if(prefer_desktop)SetTimer(hwnd,START_DESKTOP_TIMER,800,NULL);else if(prefer_pin)SetTimer(hwnd,START_PIN_TIMER,800,NULL);
         if(!test_mode){add_tray();RegisterHotKey(hwnd,ID_HOTKEY,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,'N');}
-        BOOL dark=TRUE;DwmSetWindowAttribute(hwnd,20,&dark,sizeof(dark));return 0;
+        BOOL dark=!nova_light_theme;DwmSetWindowAttribute(hwnd,20,&dark,sizeof(dark));return 0;
     }
     case WM_WINDOWPOSCHANGING:if(desktop_mode){WINDOWPOS *position=(WINDOWPOS*)lp;if(!(position->flags&SWP_NOZORDER))position->hwndInsertAfter=HWND_BOTTOM;}break;
     case WM_NCCALCSIZE:if(wp){RECT original=((NCCALCSIZE_PARAMS*)lp)->rgrc[0];DefWindowProcW(hwnd,msg,wp,lp);((NCCALCSIZE_PARAMS*)lp)->rgrc[0].top=original.top+(IsZoomed(hwnd)?GetSystemMetrics(SM_CYSIZEFRAME)+GetSystemMetrics(SM_CXPADDEDBORDER):1);return 0;}break;
@@ -1158,21 +1659,31 @@ static LRESULT CALLBACK window_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
     case WM_PAINT:{PAINTSTRUCT ps;HDC dc=BeginPaint(hwnd,&ps);RECT r;GetClientRect(hwnd,&r);paint(dc,r);paint_generation++;EndPaint(hwnd,&ps);return 0;}
     case WM_CTLCOLOREDIT:case WM_CTLCOLORLISTBOX:case WM_CTLCOLORSTATIC:SetTextColor((HDC)wp,TEXT);SetBkColor((HDC)wp,PANEL);return (LRESULT)panel_brush;
     case WM_DRAWITEM:{
-        DRAWITEMSTRUCT *d=(DRAWITEMSTRUCT*)lp;wchar_t caption[80];BOOL selected=(d->itemState&ODS_SELECTED)!=0;
+        DRAWITEMSTRUCT *d=(DRAWITEMSTRUCT*)lp;wchar_t caption[80];BOOL selected=(d->itemState&ODS_SELECTED)!=0,disabled=(d->itemState&ODS_DISABLED)!=0;
         if(d->CtlID==ID_PIN||d->CtlID==ID_DESKTOP||d->CtlID==ID_SETTINGS||d->CtlID==ID_NEW||d->CtlID==ID_SIDEBAR||d->CtlID==ID_MINIMIZE||d->CtlID==ID_MAXIMIZE||d->CtlID==ID_CLOSE){draw_icon(d);return TRUE;}
         if(d->CtlID==ID_SYSTEM_DASHBOARD){draw_dashboard(d);return TRUE;}
-        COLORREF fill=selected?RGB(48,65,95):PANEL;
-        if(d->CtlID==ID_ADD||d->CtlID==ID_LAUNCH_ALL)fill=selected?RGB(76,103,159):RGB(53,77,122);
+        BOOL primary_btn=(d->CtlID==ID_LAUNCH_ALL);
+        BOOL secondary_btn=(d->CtlID==ID_ADD||d->CtlID==ID_FOLDER);
+        COLORREF fill=(selected||hover_button==d->hwndItem)?nova_theme_hover():secondary_btn?nova_theme_button():PANEL;
+        if(primary_btn)fill=disabled?nova_theme_button_disabled():(selected||hover_button==d->hwndItem)?nova_theme_accent_hot():nova_theme_accent();
+        else if(secondary_btn&&disabled)fill=nova_theme_button_disabled();
+        BOOL active_space_row=(d->CtlID==ID_SPACES&&workspace_at_row((int)d->itemID)==active_space);
         BOOL drop_hover=d->CtlID==ID_SPACES&&hold_drag.dragging&&hold_drag.hover_workspace==(int)d->itemID;
-        if(d->CtlID==ID_SPACES){if(d->itemID==(UINT)-1)return TRUE;SendMessageW(space_list,LB_GETTEXT,d->itemID,(LPARAM)caption);if(workspace_at_row((int)d->itemID)==active_space)fill=RGB(42,56,79);if(drop_hover)fill=workspace_at_row((int)d->itemID)!=0?RGB(53,77,122):RGB(70,38,43);}
+        if(d->CtlID==ID_SPACES){if(d->itemID==(UINT)-1)return TRUE;SendMessageW(space_list,LB_GETTEXT,d->itemID,(LPARAM)caption);if(active_space_row)fill=nova_theme_active_row();if(drop_hover)fill=workspace_at_row((int)d->itemID)!=0?nova_theme_accent():nova_theme_danger_fill();}
         else GetWindowTextW(d->hwndItem,caption,80);
         HBRUSH b=CreateSolidBrush(fill);FillRect(d->hDC,&d->rcItem,b);DeleteObject(b);
-        if(drop_hover){COLORREF edge=workspace_at_row((int)d->itemID)!=0?RGB(193,213,255):RGB(226,118,118);HPEN pen=CreatePen(PS_SOLID,px(2),edge);HGDIOBJ oldpen=SelectObject(d->hDC,pen),oldbrush=SelectObject(d->hDC,GetStockObject(NULL_BRUSH));RECT outline=d->rcItem;InflateRect(&outline,-px(1),-px(1));Rectangle(d->hDC,outline.left,outline.top,outline.right,outline.bottom);SelectObject(d->hDC,oldbrush);SelectObject(d->hDC,oldpen);DeleteObject(pen);}
+        if(secondary_btn){HBRUSH border=CreateSolidBrush(nova_theme_border());if(border){FrameRect(d->hDC,&d->rcItem,border);DeleteObject(border);}}
+        if(active_space_row&&!drop_hover){
+            RECT bar={d->rcItem.left,d->rcItem.top+px(6),d->rcItem.left+px(3),d->rcItem.bottom-px(6)};
+            HBRUSH indicator=CreateSolidBrush(nova_light_theme?nova_theme_accent():nova_theme_focus());
+            if(indicator){FillRect(d->hDC,&bar,indicator);DeleteObject(indicator);}
+        }
+        if(drop_hover){COLORREF edge=workspace_at_row((int)d->itemID)!=0?nova_theme_focus():nova_theme_danger_edge();HPEN pen=CreatePen(PS_SOLID,px(2),edge);HGDIOBJ oldpen=SelectObject(d->hDC,pen),oldbrush=SelectObject(d->hDC,GetStockObject(NULL_BRUSH));RECT outline=d->rcItem;InflateRect(&outline,-px(1),-px(1));Rectangle(d->hDC,outline.left,outline.top,outline.right,outline.bottom);SelectObject(d->hDC,oldbrush);SelectObject(d->hDC,oldpen);DeleteObject(pen);}
         RECT t=d->rcItem;t.left+=px(sidebar_collapsed&&d->CtlID==ID_SPACES?2:12);t.right-=px(sidebar_collapsed&&d->CtlID==ID_SPACES?2:8);
         wchar_t compact[3]={0};const wchar_t *label=caption;UINT alignment=d->CtlID==ID_SPACES?DT_LEFT:DT_CENTER;
         if(sidebar_collapsed&&d->CtlID==ID_SPACES){compact[0]=caption[0];if(caption[0]>=0xd800&&caption[0]<=0xdbff&&caption[1]>=0xdc00&&caption[1]<=0xdfff)compact[1]=caption[1];label=compact;alignment=DT_CENTER;}
-        text(d->hDC,label,t,body_font,(d->itemState&ODS_DISABLED)?RGB(112,128,150):TEXT,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|alignment);
-        if(d->CtlID==ID_SPACES&&workspace_dragging&&(int)d->itemID==workspace_drag_to){RECT edge=d->rcItem;if(workspace_drag_to>workspace_drag_from)edge.top=edge.bottom-px(2);else edge.bottom=edge.top+px(2);HBRUSH mark=CreateSolidBrush(RGB(63,209,242));FillRect(d->hDC,&edge,mark);DeleteObject(mark);}
+        text(d->hDC,label,t,body_font,disabled?nova_theme_disabled():((primary_btn&&!disabled)||drop_hover)?nova_theme_primary_text():TEXT,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|alignment);
+        if(d->CtlID==ID_SPACES&&workspace_dragging&&(int)d->itemID==workspace_drag_to){RECT edge=d->rcItem;if(workspace_drag_to>workspace_drag_from)edge.top=edge.bottom-px(2);else edge.bottom=edge.top+px(2);HBRUSH mark=CreateSolidBrush(nova_theme_drag_marker());FillRect(d->hDC,&edge,mark);DeleteObject(mark);}
         if(d->itemState&ODS_FOCUS){RECT f=d->rcItem;InflateRect(&f,-3,-3);DrawFocusRect(d->hDC,&f);}return TRUE;
     }
     case WM_COMMAND:{int id=LOWORD(wp);
@@ -1182,6 +1693,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
         if(id==ID_CLOSE){PostMessageW(hwnd,WM_CLOSE,0,0);return 0;}
         if(id==ID_SYSTEM_DASHBOARD){open_task_manager();return 0;}
         if(id==ID_SETTINGS){settings_menu();return 0;}
+        if(id==ID_APPEARANCE_SETTINGS){appearance_settings();return 0;}
         if(id==ID_MONITOR_SETTINGS){monitor_settings();return 0;}
         if(id==ID_BATCH_TASKS){batch_tasks_open(main_window);return 0;}
         if(id==ID_SYNC_MANAGER){if(!sync_manager_open(main_window))error_message(nova_text(L"无法打开同步管理；本机配置可能损坏或来自更新版本，原文件保留。",L"Unable to open synchronization; local configuration may be damaged or newer. Original data preserved."));return 0;}
@@ -1192,7 +1704,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
         if(id==ID_SPACES&&HIWORD(wp)==LBN_SELCHANGE){end_name_edit(TRUE);int i=workspace_at_row((int)SendMessageW(space_list,LB_GETCURSEL,0,0));if(i>=0){active_space=i;save_config();SetWindowTextW(search_edit,L"");if(active_space==0)open_file_manager();else{if(files_page)show_workspace_page();refresh_apps();}}return 0;}
         if(id==ID_SEARCH&&HIWORD(wp)==EN_CHANGE){refresh_apps();return 0;}
         if(id==ID_NAME&&HIWORD(wp)==EN_KILLFOCUS){end_name_edit(TRUE);return 0;}
-        switch(id){case ID_ADD:pick_file();break;case ID_FOLDER:pick_folder();break;case ID_PIN:set_pinned(!pinned);break;case ID_STARTUP:toggle_startup();break;case ID_LANGUAGE_ZH:apply_language(FALSE);break;case ID_LANGUAGE_EN:apply_language(TRUE);break;case ID_NEW:new_space();break;case ID_RENAME:edit_name();break;case ID_DELETE:delete_space();break;case ID_REMOVE:remove_app();break;case ID_OPEN:restore_window();break;case ID_QUIT:DestroyWindow(hwnd);break;}return 0;
+        switch(id){case ID_ADD:pick_file();break;case ID_FOLDER:pick_folder();break;case ID_PIN:set_pinned(!pinned);break;case ID_STARTUP:toggle_startup();break;case ID_LANGUAGE_ZH:apply_language(FALSE);break;case ID_LANGUAGE_EN:apply_language(TRUE);break;case ID_THEME_DARK:apply_theme(FALSE);break;case ID_THEME_LIGHT:apply_theme(TRUE);break;case ID_NEW:new_space();break;case ID_RENAME:edit_name();break;case ID_DELETE:delete_space();break;case ID_REMOVE:remove_app();break;case ID_PROPERTIES:show_app_properties();break;case ID_OPEN:restore_window();break;case ID_QUIT:DestroyWindow(hwnd);break;}return 0;
     }
     case WM_NOTIFY:{NMHDR *n=(NMHDR*)lp;
         if(n->idFrom==ID_APPS&&n->code==NM_DBLCLK&&!hold_drag.dragging)open_app();
@@ -1212,12 +1724,14 @@ static LRESULT CALLBACK window_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
         if(n->idFrom==ID_APPS&&n->code==LVN_GETEMPTYMARKUP){NMLVEMPTYMARKUP *m=(NMLVEMPTYMARKUP*)lp;m->dwFlags=EMF_CENTERED;lstrcpyW(m->szMarkup,spaces[active_space].app_count?nova_text(L"没有匹配的启动项。清空搜索以查看全部。",L"No matching launch items. Clear the search to show all items."):nova_text(L"把应用或文件拖到这里\n也可以点击上方「添加文件」。",L"Drop an app or file here\nor click Add file above."));return TRUE;}
         return 0;
     }
-    case WM_CONTEXTMENU:if((HWND)wp==app_list&&selected_app()>=0){HMENU m=CreatePopupMenu();AppendMenuW(m,MF_STRING,ID_REMOVE,nova_text(L"从工作区移除",L"Remove from workspace"));POINT p;GetCursorPos(&p);UINT id=TrackPopupMenu(m,TPM_RETURNCMD,p.x,p.y,0,hwnd,NULL);DestroyMenu(m);if(id==ID_REMOVE)remove_app();}return 0;
+    case WM_CONTEXTMENU:if((HWND)wp==app_list)app_context_menu(hwnd,lp);return 0;
     case WM_DROPFILES:handle_drop((HDROP)wp);return 0;
     case WM_KEYDOWN:if(wp==VK_F11)set_pinned(!pinned);if(wp=='B'&&(GetKeyState(VK_CONTROL)&0x8000))set_sidebar_collapsed(!sidebar_collapsed);if(wp==VK_ESCAPE&&pinned)set_pinned(FALSE);return 0;
     case WM_TIMER:
         if(wp==START_DESKTOP_TIMER){KillTimer(hwnd,START_DESKTOP_TIMER);set_desktop_mode(TRUE);return 0;}
-        if(wp==START_PIN_TIMER){KillTimer(hwnd,START_PIN_TIMER);set_pinned(TRUE);return 0;}if(wp==STATS_TIMER&&IsWindowVisible(hwnd)&&!IsIconic(hwnd)){sample_stats();InvalidateRect(system_dashboard,NULL,FALSE);}return 0;
+        if(wp==START_PIN_TIMER){KillTimer(hwnd,START_PIN_TIMER);set_pinned(TRUE);return 0;}
+        if(wp==WHEEL_SAVE_TIMER){KillTimer(hwnd,WHEEL_SAVE_TIMER);if(workspace_size_dirty){workspace_size_dirty=FALSE;save_config();}return 0;}
+        if(wp==STATS_TIMER&&IsWindowVisible(hwnd)&&!IsIconic(hwnd)){sample_stats();InvalidateRect(system_dashboard,NULL,FALSE);}return 0;
     case WM_RESTORE_NOVA:case WM_HOTKEY:restore_window();return 0;
     case WM_NOVA_BATCH_EVENT:batch_tasks_handle_event(lp);return 0;
     case WM_NOVA_BATCH_SHORTCUT:choose_batch_workspace((const BatchTask*)lp);return 0;
@@ -1226,7 +1740,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
     case WM_SHOWWINDOW:if(!wp)monitor_detail_hide();break;
     case WM_ACTIVATE:if(LOWORD(wp)==WA_INACTIVE)monitor_detail_hide();break;
     case WM_CLOSE:monitor_detail_hide();file_manager_close();DestroyWindow(hwnd);return 0;
-    case WM_DESTROY:monitor_detail_hide();if(IsWindow(monitor_detail))DestroyWindow(monitor_detail);monitor_detail=NULL;nova_log_write(NOVA_LOG_INFO,"app","shutdown_begin",L"workers_join_before_storage_close=1");sync_manager_shutdown();batch_tasks_shutdown();file_manager_close();save_config();KillTimer(hwnd,STATS_TIMER);monitor_shutdown();KillTimer(hwnd,START_PIN_TIMER);KillTimer(hwnd,START_DESKTOP_TIMER);UnregisterHotKey(hwnd,ID_HOTKEY);if(!test_mode)Shell_NotifyIconW(NIM_DELETE,&tray);PostQuitMessage(0);return 0;
+    case WM_DESTROY:monitor_detail_hide();if(IsWindow(monitor_detail))DestroyWindow(monitor_detail);monitor_detail=NULL;nova_log_write(NOVA_LOG_INFO,"app","shutdown_begin",L"workers_join_before_storage_close=1");sync_manager_shutdown();batch_tasks_shutdown();file_manager_close();KillTimer(hwnd,WHEEL_SAVE_TIMER);workspace_size_dirty=FALSE;save_config();KillTimer(hwnd,STATS_TIMER);monitor_shutdown();KillTimer(hwnd,START_PIN_TIMER);KillTimer(hwnd,START_DESKTOP_TIMER);UnregisterHotKey(hwnd,ID_HOTKEY);if(!test_mode)Shell_NotifyIconW(NIM_DELETE,&tray);PostQuitMessage(0);return 0;
     }return DefWindowProcW(hwnd,msg,wp,lp);
 }
 
@@ -1244,7 +1758,20 @@ static BOOL resolve_config_directory(const wchar_t *executable,wchar_t *director
     lstrcpyW(directory,local);return TRUE;
 }
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE previous,PWSTR command,int show){
-    (void)previous;SetProcessDPIAware();OleInitialize(NULL);
+    (void)previous;SetProcessDPIAware();
+    /* Must run before OleInitialize/InitCommonControlsEx so uxtheme caches ForceDark for ExplorerBrowser. */
+    {
+        HMODULE uxtheme=LoadLibraryW(L"uxtheme.dll");
+        if(uxtheme){
+            typedef int (WINAPI *SetPreferredAppModeFn)(int);
+            typedef void (WINAPI *RefreshImmersiveColorPolicyStateFn)(void);
+            SetPreferredAppModeFn set_mode=(SetPreferredAppModeFn)(void*)GetProcAddress(uxtheme,MAKEINTRESOURCEA(135));
+            RefreshImmersiveColorPolicyStateFn refresh_policy=(RefreshImmersiveColorPolicyStateFn)(void*)GetProcAddress(uxtheme,MAKEINTRESOURCEA(104));
+            if(set_mode)set_mode(2);
+            if(refresh_policy)refresh_policy();
+        }
+    }
+    OleInitialize(NULL);
     /* Explicit snapshot tools validate isolated copies without opening UI or
        reading the user's legacy AppData. The caller owns this directory. */
     int argument_count=0;wchar_t **arguments=CommandLineToArgvW(GetCommandLineW(),&argument_count);
@@ -1272,6 +1799,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE previous,PWSTR command,int show
     nova_log_init(configuration_directory);
     nova_log_write(NOVA_LOG_INFO,"app","start",L"build=%hs %hs migrate=%d",__DATE__,__TIME__,migrate_only);
     load_config();
+    nova_apply_uxtheme_mode(nova_light_theme);
     if(!storage_failed&&!file_manager_migrate_settings(dir)){storage_failed=TRUE;set_notice(store_error());}
     if(storage_failed){nova_log_write(NOVA_LOG_ERROR,"app","storage_open_failed",L"win32=%lu",GetLastError());if(!migrate_only)MessageBoxW(NULL,notice,APP_NAME,MB_OK|MB_ICONERROR);store_close();nova_log_close();CloseHandle(mutex);OleUninitialize();return 4;}
     BOOL backed_up=store_backup();
@@ -1296,6 +1824,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE previous,PWSTR command,int show
     sync_manager_startup(hwnd);
     if(command&&wcsstr(command,L"--sync"))PostMessageW(hwnd,WM_COMMAND,ID_SYNC_MANAGER,0);
     MSG msg={0};while(GetMessageW(&msg,NULL,0,0)>0){
+        if(handle_ctrl_wheel(&msg))continue;
         if(msg.message==WM_KEYDOWN&&msg.wParam==VK_F11){set_pinned(!pinned);continue;}
         if(msg.message==WM_KEYDOWN&&msg.wParam=='B'&&(GetKeyState(VK_CONTROL)&0x8000)&&GetAncestor(msg.hwnd,GA_ROOT)==hwnd){set_sidebar_collapsed(!sidebar_collapsed);continue;}
         if(msg.message==WM_KEYDOWN&&msg.wParam=='K'&&(GetKeyState(VK_CONTROL)&0x8000)&&files_page)show_workspace_page();

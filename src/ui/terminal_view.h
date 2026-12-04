@@ -9,4 +9,5 @@ void terminal_view_reset(HWND window);
 void terminal_view_enable_input(HWND window,BOOL enabled);
 void terminal_view_size(HWND window,int *columns,int *rows);
 BOOL terminal_view_message(HWND window,MSG *message);
+void terminal_view_appearance_changed(HWND window);
 #endif

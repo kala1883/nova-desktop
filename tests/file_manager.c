@@ -1,5 +1,13 @@
-int nova_english=0;
 #include "../src/ui/file_manager.c"
+int nova_english=0;
+int nova_light_theme=0;
+wchar_t nova_font_family[32]=L"Microsoft YaHei UI";
+int nova_font_size=15;
+int nova_font_medium=0;
+wchar_t nova_terminal_font_family[32]=L"Consolas";
+int nova_terminal_font_size=14;
+int nova_workspace_icon_size=40;
+int nova_files_icon_size=16;
 #include <assert.h>
 #include "log_capture.h"
 
@@ -193,6 +201,16 @@ int wmain(int argc,wchar_t **argv){
     /* State writes are coalesced, but closing flushes without waiting for a timer. */
     fm.layout=3;save_session();assert(session_int(L"Manager",L"Layout",-1)==0);file_manager_close();assert(session_int(L"Manager",L"Layout",-1)==3);
     puts("PASS 48 restored tabs create only 1/4 visible views; idle eviction to zero; history restored; debounced save flushed on close");
+    assert(file_manager_open(host,root));pump(300);
+    RECT pane_box;GetWindowRect(fm.panes[0].window,&pane_box);POINT pane_pt={(pane_box.left+pane_box.right)/2,(pane_box.top+pane_box.bottom)/2};
+    assert(file_manager_ctrl_wheel(pane_pt,WHEEL_DELTA)&&nova_files_icon_size==24&&current(&fm.panes[0])->view_mode==FVM_SMALLICON);
+    assert(file_manager_ctrl_wheel(pane_pt,WHEEL_DELTA)&&nova_files_icon_size==32&&current(&fm.panes[0])->view_mode==FVM_ICON);
+    assert(file_manager_ctrl_wheel(pane_pt,-WHEEL_DELTA)&&nova_files_icon_size==24);
+    assert(file_manager_ctrl_wheel(pane_pt,-WHEEL_DELTA)&&nova_files_icon_size==16&&current(&fm.panes[0])->view_mode==FVM_DETAILS);
+    assert(file_manager_ctrl_wheel(pane_pt,WHEEL_DELTA*2)&&nova_files_icon_size==32);
+    file_manager_close();assert(store_int(L"app",L"Nova",L"FilesIconSize",0)==32);
+    nova_files_icon_size=16;assert(store_set_int(L"app",L"Nova",L"FilesIconSize",16));
+    puts("PASS Ctrl+Wheel resizes Files folder icons, switches view modes and persists preference");
     OleSetClipboard(old_clipboard);if(old_clipboard){OleFlushClipboard();IDataObject_Release(old_clipboard);}
     DeleteFileW(copy);DeleteFileW(file);RemoveDirectoryW(created);RemoveDirectoryW(a);RemoveDirectoryW(b);
     store_close();wchar_t settings[MAX_PATH];swprintf(settings,MAX_PATH,L"%ls\\file-manager.ini",root);DeleteFileW(settings);swprintf(settings,MAX_PATH,L"%ls\\nova.json",root);DeleteFileW(settings);swprintf(settings,MAX_PATH,L"%ls\\local.json",root);DeleteFileW(settings);{wchar_t cleanup[MAX_PATH];const wchar_t *names[]={L"runtime.json",L"runtime.backup.json",L"runtime.base.json",L"runtime.seed.json",L"nova.migration.json"};for(unsigned i=0;i<sizeof(names)/sizeof(names[0]);i++){swprintf(cleanup,MAX_PATH,L"%ls\\%ls",root,names[i]);DeleteFileW(cleanup);}}{const char *events[]={"component=files","action=navigate","event=session_save"};check_diagnostics(root,events,3);}assert(RemoveDirectoryW(root));DestroyWindow(host);OleUninitialize();return 0;

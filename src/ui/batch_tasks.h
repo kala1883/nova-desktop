@@ -11,6 +11,7 @@
 BOOL batch_tasks_open(HWND owner);
 BOOL batch_tasks_handle_event(LPARAM parameter);
 void batch_tasks_language_changed(void);
+void batch_tasks_appearance_changed(void);
 void batch_tasks_shutdown(void);
 HWND batch_tasks_window(void);
 BOOL batch_tasks_lookup(long long id,BatchTask *value);

@@ -13,6 +13,7 @@
 #include "batch_tasks.h"
 #include "../core/batch_task.h"
 #include "../i18n.h"
+#include "../theme.h"
 #include "../platform/batch_runner.h"
 #include "../platform/storage.h"
 #include "../platform/app_log.h"
@@ -88,7 +89,12 @@ static BatchActiveRun active_runs[BATCH_DIRECTORY_LIMIT];
 static BatchResult run_totals;
 static int dpi=96;
 static wchar_t summary_text[256];
-static const COLORREF BG=RGB(14,19,29),PANEL=RGB(22,29,42),TEXT=RGB(236,241,249),MUTED=RGB(167,181,202),ACCENT=RGB(53,77,122);
+#define BG nova_theme_bg()
+#define PANEL nova_theme_panel()
+#undef TEXT
+#define TEXT nova_theme_text()
+#define MUTED nova_theme_muted()
+#define ACCENT nova_theme_accent()
 
 static int bpx(int value){return MulDiv(value,dpi,96);}
 static BOOL whole_task_running(void){
@@ -333,7 +339,7 @@ static LRESULT CALLBACK folder_list_proc(HWND hwnd,UINT message,WPARAM wp,LPARAM
         }
         if(step_drag.dragging&&step_drag.insertion>=0){
             RECT area=step_drag_area();area.top=step_drag.marker;area.bottom=area.top+bpx(2);
-            HDC dc=GetDC(hwnd);SetDCBrushColor(dc,RGB(145,181,255));FillRect(dc,&area,(HBRUSH)GetStockObject(DC_BRUSH));ReleaseDC(hwnd,dc);
+            HDC dc=GetDC(hwnd);SetDCBrushColor(dc,nova_theme_focus());FillRect(dc,&area,(HBRUSH)GetStockObject(DC_BRUSH));ReleaseDC(hwnd,dc);
         }
         return result;
     }
@@ -599,7 +605,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp){
     case WM_BATCH_RESUME:if(task_queue.count)start_next_task();return 0;
     case WM_CREATE:{
         window=hwnd;HDC dc=GetDC(hwnd);dpi=GetDeviceCaps(dc,LOGPIXELSX);ReleaseDC(hwnd,dc);
-        body_font=CreateFontW(-bpx(15),0,0,0,FW_NORMAL,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");title_font=CreateFontW(-bpx(24),0,0,0,FW_SEMIBOLD,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");
+        body_font=nova_create_ui_font(dpi,15,FW_NORMAL);title_font=nova_create_ui_font(dpi,24,FW_SEMIBOLD);
         background=CreateSolidBrush(BG);panel=CreateSolidBrush(PANEL);
         shortcut_button=make_button(nova_text(L"添加到工作区…",L"Add to workspace…"),ID_TASK_SHORTCUT);
         task_list=CreateWindowExW(0,L"LISTBOX",nova_text(L"已保存的任务",L"Saved tasks"),WS_CHILD|WS_VISIBLE|WS_TABSTOP|WS_VSCROLL|LBS_NOTIFY|LBS_OWNERDRAWFIXED|LBS_HASSTRINGS|LBS_NOINTEGRALHEIGHT,0,0,10,10,hwnd,(HMENU)ID_TASKS,GetModuleHandleW(NULL),NULL);
@@ -618,9 +624,9 @@ static LRESULT CALLBACK window_proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp){
         save_button=make_button(nova_text(L"保存命令",L"Save command"),ID_BATCH_SAVE);
         EnableWindow(command_edit,!running);EnableWindow(save_button,!running);
         list=CreateWindowExW(WS_EX_CLIENTEDGE,WC_LISTVIEWW,nova_text(L"批量任务目录",L"Batch task folders"),WS_CHILD|WS_VISIBLE|WS_TABSTOP|LVS_REPORT|LVS_SINGLESEL|LVS_SHOWSELALWAYS,0,0,10,10,hwnd,(HMENU)(INT_PTR)ID_BATCH_LIST,GetModuleHandleW(NULL),NULL);
-        SendMessageW(list,WM_SETFONT,(WPARAM)body_font,TRUE);ListView_SetBkColor(list,PANEL);ListView_SetTextBkColor(list,PANEL);ListView_SetTextColor(list,TEXT);ListView_SetExtendedListViewStyle(list,LVS_EX_FULLROWSELECT|LVS_EX_DOUBLEBUFFER);SetWindowTheme(list,L"DarkMode_Explorer",NULL);
+        SendMessageW(list,WM_SETFONT,(WPARAM)body_font,TRUE);ListView_SetBkColor(list,PANEL);ListView_SetTextBkColor(list,PANEL);ListView_SetTextColor(list,TEXT);ListView_SetExtendedListViewStyle(list,LVS_EX_FULLROWSELECT|LVS_EX_DOUBLEBUFFER);SetWindowTheme(list,nova_light_theme?L"Explorer":L"DarkMode_Explorer",NULL);
         /* A private empty small-image list gives native rows comfortable height. */
-        row_height_images=ImageList_Create(1,bpx(34),ILC_COLOR32,1,0);if(row_height_images)ListView_SetImageList(list,row_height_images,LVSIL_SMALL);
+        row_height_images=ImageList_Create(1,bpx(max(34,nova_ui_font_size()+18)),ILC_COLOR32,1,0);if(row_height_images)ListView_SetImageList(list,row_height_images,LVSIL_SMALL);
         SetWindowSubclass(list,folder_list_proc,1,0);
         LVCOLUMNW column={0};column.mask=LVCF_TEXT|LVCF_WIDTH;column.cx=bpx(440);column.pszText=(LPWSTR)nova_text(L"目录",L"Folder");ListView_InsertColumn(list,0,&column);column.cx=bpx(112);column.pszText=(LPWSTR)nova_text(L"状态",L"Status");ListView_InsertColumn(list,1,&column);
         add_button=make_button(nova_text(L"添加目录",L"Add folder"),ID_BATCH_ADD);remove_button=make_button(nova_text(L"移除",L"Remove"),ID_BATCH_REMOVE);run_button=make_button(nova_text(L"一键执行",L"Run task"),ID_BATCH_RUN);close_button=make_button(nova_text(L"关闭",L"Close"),ID_BATCH_CLOSE);
@@ -636,7 +642,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp){
         column.pszText=(LPWSTR)nova_text(L"状态",L"Status");ListView_InsertColumn(list,2,&column);
         selected_step=-1;
         if(!summary_text[0])set_summary(task.directory_count?nova_text(L"准备就绪。",L"Ready."):nova_text(L"设置命令并添加执行目录。",L"Set a command and add working folders."));
-        refresh_tasks();refresh_list();EnableWindow(add_button,!running);localize();enable_editor();layout();BOOL dark=TRUE;DwmSetWindowAttribute(hwnd,20,&dark,sizeof(dark));return 0;
+        refresh_tasks();refresh_list();EnableWindow(add_button,!running);localize();enable_editor();layout();BOOL dark=!nova_light_theme;DwmSetWindowAttribute(hwnd,20,&dark,sizeof(dark));return 0;
     }
     case WM_GETMINMAXINFO:{MINMAXINFO *info=(MINMAXINFO*)lp;info->ptMinTrackSize.x=bpx(1000);info->ptMinTrackSize.y=bpx(720);return 0;}
     case WM_SIZE:layout();return 0;
@@ -644,11 +650,12 @@ static LRESULT CALLBACK window_proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp){
     case WM_PAINT:{PAINTSTRUCT paint;HDC dc=BeginPaint(hwnd,&paint);paint_window(dc);EndPaint(hwnd,&paint);return 0;}
     case WM_CTLCOLORSTATIC:SetTextColor((HDC)wp,TEXT);SetBkColor((HDC)wp,BG);return (LRESULT)background;
     case WM_CTLCOLOREDIT:case WM_CTLCOLORLISTBOX:SetTextColor((HDC)wp,TEXT);SetBkColor((HDC)wp,PANEL);return (LRESULT)panel;
-    case WM_MEASUREITEM:if(((MEASUREITEMSTRUCT*)lp)->CtlID==ID_TASKS){((MEASUREITEMSTRUCT*)lp)->itemHeight=bpx(44);return TRUE;}if(((MEASUREITEMSTRUCT*)lp)->CtlID==2112){((MEASUREITEMSTRUCT*)lp)->itemHeight=bpx(28);return TRUE;}break;
+    case WM_MEASUREITEM:if(((MEASUREITEMSTRUCT*)lp)->CtlID==ID_TASKS){((MEASUREITEMSTRUCT*)lp)->itemHeight=bpx(max(44,nova_ui_font_size()*2+12));return TRUE;}if(((MEASUREITEMSTRUCT*)lp)->CtlID==2112){((MEASUREITEMSTRUCT*)lp)->itemHeight=bpx(max(28,nova_ui_font_size()+13));return TRUE;}break;
     case WM_DRAWITEM:{DRAWITEMSTRUCT *draw=(DRAWITEMSTRUCT*)lp;
         if(draw->CtlID==ID_TASKS){
-            HBRUSH brush=CreateSolidBrush(draw->itemState&ODS_SELECTED?ACCENT:PANEL);FillRect(draw->hDC,&draw->rcItem,brush);DeleteObject(brush);
-            if(draw->itemID!=(UINT)-1){wchar_t label[BATCH_NAME_CAP];SendMessageW(task_list,LB_GETTEXT,draw->itemID,(LPARAM)label);RECT area=draw->rcItem;area.left+=bpx(12);area.right-=bpx(8);draw_text(draw->hDC,label,area,body_font,TEXT,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);}
+            BOOL sel=(draw->itemState&ODS_SELECTED)!=0;
+            HBRUSH brush=CreateSolidBrush(sel?ACCENT:PANEL);FillRect(draw->hDC,&draw->rcItem,brush);DeleteObject(brush);
+            if(draw->itemID!=(UINT)-1){wchar_t label[BATCH_NAME_CAP];SendMessageW(task_list,LB_GETTEXT,draw->itemID,(LPARAM)label);RECT area=draw->rcItem;area.left+=bpx(12);area.right-=bpx(8);draw_text(draw->hDC,label,area,body_font,sel?nova_theme_primary_text():TEXT,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);}
             if(draw->itemState&ODS_FOCUS)DrawFocusRect(draw->hDC,&draw->rcItem);
             return TRUE;
         }
@@ -658,8 +665,13 @@ static LRESULT CALLBACK window_proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp){
             draw_text(draw->hDC,label,area,body_font,TEXT,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);if(draw->itemState&ODS_FOCUS)DrawFocusRect(draw->hDC,&draw->rcItem);return TRUE;
         }
         if(draw->CtlID<ID_BATCH_ADD||draw->CtlID>ID_STEP_CANCEL)break;
-        BOOL primary=draw->CtlID==ID_BATCH_RUN||draw->CtlID==ID_BATCH_SAVE;COLORREF fill=primary?ACCENT:PANEL;if(hover_button==draw->hwndItem||draw->itemState&ODS_SELECTED)fill=primary?RGB(76,103,159):RGB(39,51,71);if(draw->itemState&ODS_DISABLED)fill=RGB(30,38,51);
-        HBRUSH brush=CreateSolidBrush(fill);FillRect(draw->hDC,&draw->rcItem,brush);DeleteObject(brush);wchar_t label[80];GetWindowTextW(draw->hwndItem,label,80);draw_text(draw->hDC,label,draw->rcItem,body_font,(draw->itemState&ODS_DISABLED)?RGB(112,128,150):TEXT,DT_SINGLELINE|DT_CENTER|DT_VCENTER);
+        BOOL primary=draw->CtlID==ID_BATCH_RUN||draw->CtlID==ID_BATCH_SAVE;
+        BOOL disabled=(draw->itemState&ODS_DISABLED)!=0;
+        BOOL hot=hover_button==draw->hwndItem||(draw->itemState&ODS_SELECTED)!=0;
+        COLORREF fill=disabled?nova_theme_button_disabled():primary?(hot?nova_theme_accent_hot():ACCENT):(hot?nova_theme_hover():nova_theme_button());
+        HBRUSH brush=CreateSolidBrush(fill);FillRect(draw->hDC,&draw->rcItem,brush);DeleteObject(brush);
+        if(nova_light_theme&&!primary){HBRUSH edge=CreateSolidBrush(nova_theme_border());if(edge){FrameRect(draw->hDC,&draw->rcItem,edge);DeleteObject(edge);}}
+        wchar_t label[80];GetWindowTextW(draw->hwndItem,label,80);draw_text(draw->hDC,label,draw->rcItem,body_font,disabled?nova_theme_disabled():primary?nova_theme_primary_text():TEXT,DT_SINGLELINE|DT_CENTER|DT_VCENTER);
         if(draw->itemState&ODS_FOCUS){RECT focus=draw->rcItem;InflateRect(&focus,-3,-3);DrawFocusRect(draw->hDC,&focus);}return TRUE;}
     case WM_COMMAND:
         if(LOWORD(wp)==ID_STEP_CANCEL){cancel_selected_step();return 0;}
@@ -676,7 +688,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp){
         if(notice->idFrom==ID_BATCH_LIST&&notice->code==NM_CUSTOMDRAW){
             NMLVCUSTOMDRAW *draw=(NMLVCUSTOMDRAW*)lp;
             if(draw->nmcd.dwDrawStage==CDDS_PREPAINT)return CDRF_NOTIFYITEMDRAW;
-            if(draw->nmcd.dwDrawStage==CDDS_ITEMPREPAINT){draw->clrText=TEXT;draw->clrTextBk=ListView_GetItemState(list,(int)draw->nmcd.dwItemSpec,LVIS_SELECTED)?ACCENT:PANEL;draw->nmcd.uItemState&=~CDIS_SELECTED;return CDRF_NEWFONT;}
+            if(draw->nmcd.dwDrawStage==CDDS_ITEMPREPAINT){BOOL sel=ListView_GetItemState(list,(int)draw->nmcd.dwItemSpec,LVIS_SELECTED)!=0;draw->clrText=sel?nova_theme_primary_text():TEXT;draw->clrTextBk=sel?ACCENT:PANEL;draw->nmcd.uItemState&=~CDIS_SELECTED;return CDRF_NEWFONT;}
         }
         if(notice->hwndFrom==ListView_GetHeader(list)&&notice->code==NM_CUSTOMDRAW){
             NMCUSTOMDRAW *draw=(NMCUSTOMDRAW*)lp;
@@ -780,6 +792,34 @@ BOOL batch_tasks_handle_event(LPARAM parameter){
     free(event);if(finished&&!running&&task_queue.count)start_next_task();return TRUE;
 }
 void batch_tasks_language_changed(void){localize();}
+static BOOL CALLBACK batch_child_appearance(HWND child,LPARAM font){
+    if(font)SendMessageW(child,WM_SETFONT,(WPARAM)font,FALSE);
+    SetWindowTheme(child,nova_light_theme?L"Explorer":L"DarkMode_Explorer",NULL);
+    return TRUE;
+}
+void batch_tasks_appearance_changed(void){
+    if(!window)return;
+    HBRUSH next_bg=CreateSolidBrush(BG),next_panel=CreateSolidBrush(PANEL);
+    if(next_bg){if(background)DeleteObject(background);background=next_bg;}
+    if(next_panel){if(panel)DeleteObject(panel);panel=next_panel;}
+    HFONT next_body=nova_create_ui_font(dpi,15,FW_NORMAL),next_title=nova_create_ui_font(dpi,24,FW_SEMIBOLD);
+    HFONT old_body=body_font,old_title=title_font;
+    if(next_body)body_font=next_body;
+    if(next_title)title_font=next_title;
+    EnumChildWindows(window,batch_child_appearance,(LPARAM)body_font);
+    if(list){
+        ListView_SetBkColor(list,PANEL);ListView_SetTextBkColor(list,PANEL);ListView_SetTextColor(list,TEXT);
+        HIMAGELIST next_row=ImageList_Create(1,bpx(max(34,nova_ui_font_size()+18)),ILC_COLOR32,1,0);
+        if(next_row){ListView_SetImageList(list,next_row,LVSIL_SMALL);if(row_height_images)ImageList_Destroy(row_height_images);row_height_images=next_row;}
+    }
+    if(task_list)SendMessageW(task_list,LB_SETITEMHEIGHT,0,bpx(max(44,nova_ui_font_size()*2+12)));
+    if(mode_combo)SendMessageW(mode_combo,CB_SETITEMHEIGHT,0,bpx(max(28,nova_ui_font_size()+13)));
+    if(old_body&&old_body!=body_font)DeleteObject(old_body);
+    if(old_title&&old_title!=title_font)DeleteObject(old_title);
+    BOOL dark=!nova_light_theme;DwmSetWindowAttribute(window,20,&dark,sizeof(dark));
+    layout();
+    RedrawWindow(window,NULL,NULL,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN|RDW_UPDATENOW);
+}
 void batch_tasks_shutdown(void){
     batch_task_queue_cancel(&task_queue);cancel_runs();if(window)DestroyWindow(window);
     /* Workers own their cancel handle until they return; join before closing it. */

@@ -47,6 +47,13 @@ required.
   behavior and optional startup with Windows.
 - **Simplified Chinese and English UI** — switch instantly from
   **Settings → Language**. The preference is restored on the next launch.
+- **Themes, fonts, and readability** — switch between Dark (Night) and an
+  eye-friendly warm Light theme in **Settings → Theme**, or configure UI font,
+  UI font size (`12–22 px`), medium font weight, SSH terminal font/size
+  (`10–24 px`), workspace icon size (`24–96 px`), and Files folder/icon size
+  (`16–128 px`) with live preview in **Settings → Fonts & appearance…**. Hold
+  `Ctrl` and scroll the mouse wheel in Workspaces, Files, or an SSH terminal to
+  resize icons or terminal text on the fly.
 
 ## Requirements
 

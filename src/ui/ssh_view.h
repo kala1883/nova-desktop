@@ -16,4 +16,6 @@ BOOL ssh_view_location(HWND view,wchar_t *location,size_t capacity);
 void ssh_view_title(HWND view,wchar_t *title,int capacity);
 BOOL ssh_view_message(HWND view,MSG *message);
 void ssh_view_focus(HWND view);
+BOOL ssh_view_is_terminal(HWND view);
+void ssh_view_appearance_changed(HWND view,HFONT font);
 #endif

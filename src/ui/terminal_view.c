@@ -10,6 +10,7 @@
 #include "terminal_view.h"
 #include "../../third_party/libvterm/include/vterm.h"
 #include "../i18n.h"
+#include "../theme.h"
 
 #define TERMINAL_CLASS L"NovaSshTerminal"
 #define HISTORY_LINES 1000
@@ -107,7 +108,7 @@ static void terminal_paint(TerminalView *t,HDC dc){
         vterm_screen_convert_color_to_rgb(t->screen,&cell.fg);vterm_screen_convert_color_to_rgb(t->screen,&cell.bg);
         COLORREF fg=RGB(cell.fg.rgb.red,cell.fg.rgb.green,cell.fg.rgb.blue),bg=RGB(cell.bg.rgb.red,cell.bg.rgb.green,cell.bg.rgb.blue);
         if(cell.attrs.reverse){COLORREF swap=fg;fg=bg;bg=swap;}
-        int index=row*t->columns+col;if(t->selection&&index>=a&&index<=b){bg=RGB(53,77,122);fg=RGB(236,241,249);}
+        int index=row*t->columns+col;if(t->selection&&index>=a&&index<=b){bg=nova_theme_accent();fg=nova_theme_primary_text();}
         RECT cell_rect={4+col*t->cw,4+row*t->ch,4+(col+max(1,cell.width))*t->cw,4+(row+1)*t->ch};
         SetTextColor(dc,cell.attrs.conceal?bg:fg);SetBkColor(dc,bg);SelectObject(dc,cell.attrs.bold?t->bold:t->font);
         wchar_t text[VTERM_MAX_CHARS_PER_CELL*2];int length=utf16_cell(&cell,text);
@@ -144,7 +145,7 @@ static int selection_position(TerminalView *t,LPARAM position){return max(0,min(
 static LRESULT CALLBACK terminal_proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
     TerminalView *t=terminal_state(h);if(msg==WM_NCCREATE){TerminalCreation *creation=((CREATESTRUCTW*)lp)->lpCreateParams;t=creation->view;creation->adopted=TRUE;t->window=h;SetWindowLongPtrW(h,GWLP_USERDATA,(LONG_PTR)t);}if(!t)return DefWindowProcW(h,msg,wp,lp);
     switch(msg){
-    case WM_CREATE:{HDC dc=GetDC(h);int dpi=GetDeviceCaps(dc,LOGPIXELSY);LOGFONTW font={0};font.lfHeight=-MulDiv(14,dpi,96);font.lfCharSet=DEFAULT_CHARSET;font.lfQuality=CLEARTYPE_QUALITY;font.lfPitchAndFamily=FIXED_PITCH|FF_MODERN;lstrcpyW(font.lfFaceName,L"Consolas");t->font=CreateFontIndirectW(&font);font.lfWeight=FW_BOLD;t->bold=CreateFontIndirectW(&font);
+    case WM_CREATE:{HDC dc=GetDC(h);int dpi=GetDeviceCaps(dc,LOGPIXELSY);t->font=nova_create_terminal_font(dpi,FALSE);t->bold=nova_create_terminal_font(dpi,TRUE);
         HFONT old=SelectObject(dc,t->font);TEXTMETRICW metrics;GetTextMetricsW(dc,&metrics);t->cw=max(1,metrics.tmAveCharWidth);t->ch=max(1,metrics.tmHeight);SelectObject(dc,old);ReleaseDC(h,dc);t->background=CreateSolidBrush(RGB(14,19,29));return 0;}
     case WM_SIZE:terminal_measure(t);return 0;
     case WM_GETDLGCODE:return DLGC_WANTALLKEYS|DLGC_WANTCHARS;
@@ -186,4 +187,22 @@ BOOL terminal_view_message(HWND window,MSG *message){
     if(message->message==WM_SYSKEYDOWN&&(message->wParam==VK_F4||message->wParam==VK_SPACE))return FALSE;
     if(message->message==WM_KEYDOWN||message->message==WM_SYSKEYDOWN){if(!terminal_key(t,message->wParam))TranslateMessage(message);return TRUE;}
     DispatchMessageW(message);return TRUE;
+}
+void terminal_view_appearance_changed(HWND window){
+    TerminalView *t=terminal_state(window);if(!t)return;
+    HDC dc=GetDC(window);if(!dc)return;
+    int dpi=GetDeviceCaps(dc,LOGPIXELSY);
+    HFONT next_font=nova_create_terminal_font(dpi,FALSE),next_bold=nova_create_terminal_font(dpi,TRUE);
+    if(next_font&&next_bold){
+        if(t->font)DeleteObject(t->font);
+        if(t->bold)DeleteObject(t->bold);
+        t->font=next_font;t->bold=next_bold;
+        HFONT old=SelectObject(dc,t->font);TEXTMETRICW metrics;GetTextMetricsW(dc,&metrics);
+        t->cw=max(1,metrics.tmAveCharWidth);t->ch=max(1,metrics.tmHeight);SelectObject(dc,old);
+    }else{
+        if(next_font)DeleteObject(next_font);
+        if(next_bold)DeleteObject(next_bold);
+    }
+    ReleaseDC(window,dc);
+    terminal_measure(t);terminal_caret(t);InvalidateRect(window,NULL,FALSE);
 }
