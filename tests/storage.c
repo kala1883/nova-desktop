@@ -192,6 +192,8 @@ int wmain(void){
     refused_json(directory,"{\"version\":1,\"application\":\"NOVA Desktop\",\"initialized\":true,\"settings\":[{\"scope\":\"app\",\"section\":\"Nova\",\"key\":\"FontMedium\",\"value\":\"2\"}],\"workspaces\":[],\"items\":[]}");
     refused_json(directory,"{\"version\":1,\"application\":\"NOVA Desktop\",\"initialized\":true,\"settings\":[{\"scope\":\"app\",\"section\":\"Nova\",\"key\":\"WorkspaceIconSize\",\"value\":\"10\"}],\"workspaces\":[],\"items\":[]}");
     refused_json(directory,"{\"version\":1,\"application\":\"NOVA Desktop\",\"initialized\":true,\"settings\":[{\"scope\":\"app\",\"section\":\"Nova\",\"key\":\"FilesIconSize\",\"value\":\"200\"}],\"workspaces\":[],\"items\":[]}");
+    refused_json(directory,"{\"version\":1,\"application\":\"NOVA Desktop\",\"initialized\":true,\"settings\":[{\"scope\":\"app\",\"section\":\"Nova\",\"key\":\"ThemeStyle\",\"value\":\"9\"}],\"workspaces\":[],\"items\":[]}");
+    refused_json(directory,"{\"version\":1,\"application\":\"NOVA Desktop\",\"initialized\":true,\"settings\":[{\"scope\":\"app\",\"section\":\"Nova\",\"key\":\"DockMaxScale\",\"value\":\"500\"}],\"workspaces\":[],\"items\":[]}");
     refused_json(directory,"{\"version\":1,\"application\":\"NOVA Desktop\",\"initialized\":true,\"settings\":[{\"scope\":\"app\",\"section\":\"Nova\",\"key\":\"FontFamily\",\"value\":\"TooLongFontNameExceedingThirtyOneCharacters\"}],\"workspaces\":[],\"items\":[]}");
     refused_json(directory,"{\"version\":1,\"application\":\"NOVA Desktop\",\"initialized\":true,\"settings\":[],\"workspaces\":[{\"id\":\"1\",\"position\":0,\"name\":\"\\ud800\"}],\"items\":[]}");
     puts("PASS malformed/newer JSON, duplicate keys, ID overflow, embedded NUL and orphan refusal without overwriting originals");

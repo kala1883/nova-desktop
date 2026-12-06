@@ -1,13 +1,6 @@
 #include "../src/ui/file_manager.c"
 int nova_english=0;
-int nova_light_theme=0;
-wchar_t nova_font_family[32]=L"Microsoft YaHei UI";
-int nova_font_size=15;
-int nova_font_medium=0;
-wchar_t nova_terminal_font_family[32]=L"Consolas";
-int nova_terminal_font_size=14;
-int nova_workspace_icon_size=40;
-int nova_files_icon_size=16;
+NOVA_DEFINE_THEME_GLOBALS();
 #include <assert.h>
 #include "log_capture.h"
 

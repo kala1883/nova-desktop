@@ -85,7 +85,9 @@ static struct {
     wchar_t settings[MAX_PATH], favorites[FAVORITE_LIMIT][LOCATION_SIZE];
     int favorite_count;
     int tooltips_added;
-    BOOL loading, closing, navigation_tree, dirty, icon_size_dirty, test_mode, splitter_dragging;
+    BOOL loading, closing, navigation_tree, dirty, icon_size_dirty, test_mode, splitter_dragging, top_toolbar_hidden;
+    int toolbar_left_inset, panes_top_offset;
+    wchar_t workspace_label[48];
     int wheel_delta;
     int command_runs;
     wchar_t last_command[LOCATION_SIZE],last_command_directory[LOCATION_SIZE];
@@ -459,6 +461,20 @@ static void popup_favorites(void){
     }else if(id>=3&&id<=6){const wchar_t *places[]={HOME,L"shell:Desktop",L"shell:Downloads",L"shell:Profile"};if(t->remote)add_tab(t->pane,places[id-3]);else navigate(t,places[id-3]);}
     else if(id>=100&&id<(UINT)(100+fm.favorite_count)){const wchar_t *target=fm.favorites[id-100];int64_t a=0,b=0;ssh_location_parse(t->location,&a,NULL);ssh_location_parse(target,&b,NULL);if(a!=b)add_tab(t->pane,target);else navigate(t,target);}
 }
+static void view_menu_apply(int id){
+    Tab *t=current(&fm.panes[fm.active]);
+    IFolderView2 *v=NULL;
+    if(id>=1&&id<=6&&t&&t->browser&&SUCCEEDED(IExplorerBrowser_GetCurrentView(t->browser,&IID_IFolderView2,(void**)&v))){
+        FOLDERVIEWMODE modes[]={FVM_DETAILS,FVM_LIST,FVM_SMALLICON,FVM_ICON,FVM_CONTENT,FVM_TILE};
+        int size=id==4?max(48,nova_files_icon_size_value()):(id==5||id==6)?max(32,min(64,nova_files_icon_size_value())):id==3?24:16;
+        t->view_mode=modes[id-1];t->icon_size=size;
+        IFolderView2_SetViewModeAndIconSize(v,t->view_mode,t->icon_size);IFolderView2_Release(v);
+    }
+    if(id==20){fm.navigation_tree=!fm.navigation_tree;
+        for(int i=0;i<4;i++)for(int j=0;j<fm.panes[i].count;j++)if(fm.panes[i].items[j]->browser)IExplorerBrowser_SetOptions(fm.panes[i].items[j]->browser,EBO_NOBORDER|(fm.navigation_tree?EBO_SHOWFRAMES:0));
+        arrange();save_session();
+    }
+}
 static void view_menu(void){
     Tab *t=current(&fm.panes[fm.active]);
     HMENU m=CreatePopupMenu();const wchar_t *labels_zh[]={L"详细信息",L"列表",L"小图标",L"大图标 / 缩略图",L"内容",L"平铺"};
@@ -468,16 +484,7 @@ static void view_menu(void){
     AppendMenuW(m,MF_SEPARATOR,0,NULL);
     AppendMenuW(m,MF_STRING|(fm.navigation_tree?MF_CHECKED:0),20,nova_text(L"显示导航栏 / 目录树",L"Show navigation pane / folder tree"));
     RECT r;GetWindowRect(fm.toolbar[2],&r);UINT id=TrackPopupMenu(m,TPM_RETURNCMD,r.left,r.bottom,0,fm.window,NULL);DestroyMenu(m);
-    IFolderView2 *v=NULL;
-    if(id>=1&&id<=6&&t&&t->browser&&SUCCEEDED(IExplorerBrowser_GetCurrentView(t->browser,&IID_IFolderView2,(void**)&v))){
-        int size=id==4?max(48,nova_files_icon_size_value()):(id==5||id==6)?max(32,min(64,nova_files_icon_size_value())):id==3?24:16;
-        t->view_mode=modes[id-1];t->icon_size=size;
-        IFolderView2_SetViewModeAndIconSize(v,t->view_mode,t->icon_size);IFolderView2_Release(v);
-    }
-    if(id==20){fm.navigation_tree=!fm.navigation_tree;
-        for(int i=0;i<4;i++)for(int j=0;j<fm.panes[i].count;j++)if(fm.panes[i].items[j]->browser)IExplorerBrowser_SetOptions(fm.panes[i].items[j]->browser,EBO_NOBORDER|(fm.navigation_tree?EBO_SHOWFRAMES:0));
-        arrange();save_session();
-    }
+    if(id)view_menu_apply((int)id);
 }
 static void update_tip(HWND control,const wchar_t *text){
     TOOLINFOW info={0};info.cbSize=TTTOOLINFOW_V2_SIZE;info.uFlags=TTF_IDISHWND;info.hwnd=GetParent(control);info.uId=(UINT_PTR)control;info.lpszText=(LPWSTR)text;
@@ -905,7 +912,7 @@ static BOOL splitter_geometry(int layout,int index,int width,int height,Splitter
     return TRUE;
 }
 static int hit_splitter(POINT point,int *split){
-    RECT r;GetClientRect(fm.window,&r);int top=scale(46),height=r.bottom-top-scale(27),tolerance=scale(6);point.y-=top;
+    RECT r;GetClientRect(fm.window,&r);int top=(fm.top_toolbar_hidden?0:scale(46))+fm.panes_top_offset,height=r.bottom-top-scale(27),tolerance=scale(6);point.y-=top;
     if(point.y<0||point.y>height)return 0;
     for(int i=0;i<split_count(fm.layout);i++){Splitter s={0};if(!splitter_geometry(fm.layout,i,r.right,height,&s))continue;
         int across=s.vertical?point.y:point.x,delta=(s.vertical?point.x:point.y)-s.coordinate;
@@ -913,8 +920,8 @@ static int hit_splitter(POINT point,int *split){
     }return 0;
 }
 static void update_splitter(POINT point){
-    RECT r;GetClientRect(fm.window,&r);int height=r.bottom-scale(46)-scale(27),vertical=split_vertical(fm.drag_layout,fm.drag_split);
-    int total=vertical?r.right:height,coordinate=vertical?point.x:point.y-scale(46);if(total<=0)return;
+    RECT r;GetClientRect(fm.window,&r);int top=(fm.top_toolbar_hidden?0:scale(46))+fm.panes_top_offset,height=r.bottom-top-scale(27),vertical=split_vertical(fm.drag_layout,fm.drag_split);
+    int total=vertical?r.right:height,coordinate=vertical?point.x:point.y-top;if(total<=0)return;
     int count=split_count(fm.drag_layout),minimum=min(scale(SPLIT_MIN_LOGICAL),total/(count+1));if(minimum<scale(24))minimum=scale(24);
     int low=minimum,high=total-minimum;
     if((fm.drag_layout==8||fm.drag_layout==9||fm.drag_layout==10||fm.drag_layout==11)){
@@ -933,16 +940,24 @@ static void cancel_splitter(BOOL restore){
 }
 static void arrange(void){
     if(!fm.window)return;
-    RECT r;GetClientRect(fm.window,&r);int gap=scale(6),top=scale(46),bottom=scale(27);
-    int x=scale(8),y=scale(7),th=scale(32);
-    int layout_w=r.right>=scale(420)?scale(124):scale(36);
-    int servers_w=r.right>=scale(420)?scale(96):scale(36);
-    MoveWindow(fm.toolbar[0],x,y,layout_w,th,TRUE);x+=layout_w+scale(10);
-    for(int i=1;i<=3;i++){
-        MoveWindow(fm.toolbar[i],x,y,scale(34),th,TRUE);x+=scale(38);
+    RECT r;GetClientRect(fm.window,&r);
+    NovaTokens tok=nova_tokens();
+    int gap=scale(tok.pane_gap),top=(fm.top_toolbar_hidden?0:scale(46))+fm.panes_top_offset,bottom=scale(27);
+    if(fm.top_toolbar_hidden){
+        for(int i=0;i<MANAGER_TOOLBAR_COUNT;i++)ShowWindow(fm.toolbar[i],SW_HIDE);
+    }else{
+        for(int i=0;i<MANAGER_TOOLBAR_COUNT;i++)ShowWindow(fm.toolbar[i],SW_SHOW);
+        int x=scale(8)+fm.toolbar_left_inset,y=scale(7),th=scale(32);
+        int avail=max(0,r.right-fm.toolbar_left_inset);
+        int layout_w=avail>=scale(420)?scale(124):scale(36);
+        int servers_w=avail>=scale(360)?scale(96):scale(36);
+        MoveWindow(fm.toolbar[0],x,y,layout_w,th,TRUE);x+=layout_w+scale(10);
+        for(int i=1;i<=3;i++){
+            MoveWindow(fm.toolbar[i],x,y,scale(34),th,TRUE);x+=scale(38);
+        }
+        int servers_x=max(x+scale(8),r.right-scale(8)-servers_w);
+        MoveWindow(fm.toolbar[4],servers_x,y,servers_w,th,TRUE);
     }
-    int servers_x=max(x+scale(8),r.right-scale(8)-servers_w);
-    MoveWindow(fm.toolbar[4],servers_x,y,servers_w,th,TRUE);
     MoveWindow(fm.status,scale(8),r.bottom-bottom,r.right-scale(16),bottom,TRUE);
     RECT boxes[4];int count=pane_rects(fm.layout,r.right,r.bottom-top-bottom,boxes);
     if(fm.active>=count)fm.active=0;
@@ -1049,9 +1064,10 @@ static LRESULT CALLBACK pane_proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
     case WM_CTLCOLOREDIT:SetTextColor((HDC)wp,nova_theme_text());SetBkColor((HDC)wp,nova_theme_input());return (LRESULT)(fm.input?fm.input:fm.panel);
     case WM_PAINT:{PAINTSTRUCT ps;HDC dc=BeginPaint(h,&ps);RECT r;GetClientRect(h,&r);
         BOOL is_active=(p->index==fm.active);
-        nova_draw_rounded_box(dc,r,scale(10),nova_theme_bg(),nova_theme_panel(),is_active?nova_theme_accent():nova_theme_border(),TRUE);
-        if(is_active){RECT top={r.left+scale(10),r.top+1,r.right-scale(10),r.top+scale(3)};nova_draw_accent_bar(dc,top,nova_theme_accent());}
-        if(p->address){RECT ar;GetWindowRect(p->address,&ar);MapWindowPoints(NULL,h,(POINT*)&ar,2);InflateRect(&ar,scale(2),scale(2));nova_draw_rounded_box(dc,ar,scale(6),nova_theme_panel(),nova_theme_input(),nova_theme_border(),TRUE);}
+        NovaTokens tok=nova_tokens();
+        nova_draw_rounded_box(dc,r,scale(tok.pane_radius),nova_theme_bg(),nova_theme_panel(),is_active?nova_theme_accent():nova_theme_border(),TRUE);
+        if(is_active&&!tok.is_apple){RECT top={r.left+scale(10),r.top+1,r.right-scale(10),r.top+scale(3)};nova_draw_accent_bar(dc,top,nova_theme_accent());}
+        if(p->address){RECT ar;GetWindowRect(p->address,&ar);MapWindowPoints(NULL,h,(POINT*)&ar,2);InflateRect(&ar,scale(2),scale(2));nova_draw_rounded_box(dc,ar,scale(tok.button_radius),nova_theme_panel(),nova_theme_input(),nova_theme_border(),TRUE);}
         EndPaint(h,&ps);return 0;}
     case WM_ERASEBKGND:return 1;
     }return DefWindowProcW(h,msg,wp,lp);
@@ -1081,7 +1097,9 @@ static void update_status(void){
     Tab *t=current(&fm.panes[fm.active]);IFolderView2 *v=NULL;
     if(GetTickCount64()<fm.notice_until||!t||!t->browser||t->pending||FAILED(IExplorerBrowser_GetCurrentView(t->browser,&IID_IFolderView2,(void**)&v)))return;
     int all=0,selected=0;IFolderView2_ItemCount(v,SVGIO_ALLVIEW,&all);IFolderView2_ItemCount(v,SVGIO_SELECTION,&selected);IFolderView2_Release(v);
-    wchar_t message[240];swprintf(message,240,nova_text(L"窗格 %d   ·   %d 项   ·   已选择 %d 项      Ctrl+L 目录/命令   Ctrl+T 新标签   F6 切换窗格",L"Pane %d   ·   %d items   ·   %d selected      Ctrl+L folder/command   Ctrl+T new tab   F6 next pane"),fm.active+1,all,selected);SetWindowTextW(fm.status,message);
+    wchar_t ws_prefix[72]=L"";
+    if(fm.workspace_label[0])swprintf(ws_prefix,72,L"[%ls]   ",fm.workspace_label);
+    wchar_t message[280];swprintf(message,280,nova_text(L"%ls窗格 %d   ·   %d 项   ·   已选择 %d 项      Ctrl+L 目录/命令   Ctrl+T 新标签   F6 切换窗格",L"%lsPane %d   ·   %d items   ·   %d selected      Ctrl+L folder/command   Ctrl+T new tab   F6 next pane"),ws_prefix,fm.active+1,all,selected);SetWindowTextW(fm.status,message);
 }
 static LRESULT CALLBACK manager_proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
     switch(msg){
@@ -1130,6 +1148,15 @@ static LRESULT CALLBACK manager_proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
     case WM_DRAWITEM:return draw_button((DRAWITEMSTRUCT*)lp);
     case WM_CTLCOLORSTATIC:SetTextColor((HDC)wp,nova_theme_muted());SetBkColor((HDC)wp,nova_theme_bg());return (LRESULT)fm.background;
     case WM_PAINT:{PAINTSTRUCT ps;HDC dc=BeginPaint(h,&ps);RECT r;GetClientRect(h,&r);FillRect(dc,&r,fm.background);
+        if(!fm.top_toolbar_hidden&&fm.toolbar_left_inset>scale(4)){
+            RECT div={fm.toolbar_left_inset+scale(2),scale(10),fm.toolbar_left_inset+scale(3),scale(36)};
+            HBRUSH border=CreateSolidBrush(nova_theme_border());
+            if(border){FillRect(dc,&div,border);DeleteObject(border);}
+        }
+        if(!fm.top_toolbar_hidden&&fm.panes_top_offset>scale(8)){
+            RECT card={scale(6),scale(46),max(scale(18),r.right-scale(6)),scale(46)+fm.panes_top_offset-scale(4)};
+            nova_draw_rounded_box(dc,card,scale(10),nova_theme_bg(),nova_theme_panel(),nova_theme_border(),TRUE);
+        }
         EndPaint(h,&ps);return 0;}
     case WM_ERASEBKGND:return 1;
     case WM_TIMER:if(wp==SAVE_TIMER){flush_session();return 0;}evict_views(GetTickCount64());if(IsWindowVisible(h)&&!IsIconic(GetAncestor(h,GA_ROOT)))update_status();return 0;
@@ -1249,6 +1276,93 @@ BOOL file_manager_message(MSG *msg){
 void file_manager_close(void){if(fm.window)SendMessageW(fm.window,WM_CLOSE,0,0);}
 void file_manager_hide(void){if(fm.window){cancel_splitter(FALSE);for(int i=0;i<4;i++)cancel_tab_drag(&fm.panes[i]);if(fm.command_window)DestroyWindow(fm.command_window);save_session();flush_session();ShowWindow(fm.window,SW_HIDE);evict_views(GetTickCount64());}}
 void file_manager_update_visibility(void){if(fm.window)arrange();}
+void file_manager_set_chrome(int toolbar_left_inset, int panes_top_offset){
+    if(toolbar_left_inset<0)toolbar_left_inset=0;
+    if(panes_top_offset<0)panes_top_offset=0;
+    if(fm.toolbar_left_inset==toolbar_left_inset&&fm.panes_top_offset==panes_top_offset)return;
+    fm.toolbar_left_inset=toolbar_left_inset;
+    fm.panes_top_offset=panes_top_offset;
+    if(fm.window){arrange();InvalidateRect(fm.window,NULL,FALSE);}
+}
+void file_manager_set_top_toolbar_visible(BOOL visible){
+    BOOL hidden=!visible;
+    if(fm.top_toolbar_hidden==hidden)return;
+    fm.top_toolbar_hidden=hidden;
+    if(fm.window){arrange();InvalidateRect(fm.window,NULL,TRUE);}
+}
+void file_manager_set_workspace_label(const wchar_t *name){
+    lstrcpynW(fm.workspace_label,name?name:L"",48);
+    if(fm.window&&fm.status)update_status();
+}
+int file_manager_get_layout(void){return fm.layout;}
+void file_manager_set_layout(int layout){
+    if(!fm.window||layout<0||layout>11)return;
+    fm.layout=layout;arrange();save_session();
+}
+const wchar_t *file_manager_layout_name(int layout){
+    if(layout<0||layout>11)return L"";
+    return layout_name(layout);
+}
+int file_manager_favorite_count(void){return fm.favorite_count;}
+const wchar_t *file_manager_favorite_at(int index){
+    return (index>=0&&index<fm.favorite_count)?fm.favorites[index]:L"";
+}
+BOOL file_manager_current_is_favorite(void){
+    if(!fm.window)return FALSE;
+    Tab *t=current(&fm.panes[fm.active]);
+    if(!t)return FALSE;
+    for(int i=0;i<fm.favorite_count;i++)if(!compare_location(t->location,fm.favorites[i]))return TRUE;
+    return FALSE;
+}
+BOOL file_manager_navigation_tree_visible(void){return fm.navigation_tree;}
+int file_manager_current_view_mode(void){
+    if(!fm.window)return -1;
+    Tab *t=current(&fm.panes[fm.active]);
+    if(!t||t->remote)return -1;
+    FOLDERVIEWMODE modes[]={FVM_DETAILS,FVM_LIST,FVM_SMALLICON,FVM_ICON,FVM_CONTENT,FVM_TILE};
+    for(int i=0;i<6;i++)if(t->view_mode==modes[i])return i;
+    return 0;
+}
+void file_manager_run_action(int action_id, int param){
+    if(!fm.window)return;
+    Tab *t=current(&fm.panes[fm.active]);
+    switch(action_id){
+    case 1:{ /* toggle favorite */
+        if(!t)return;
+        if(file_manager_current_is_favorite()){
+            for(int i=0;i<fm.favorite_count;i++)if(!compare_location(t->location,fm.favorites[i])){
+                for(int j=i;j<fm.favorite_count-1;j++)memcpy(fm.favorites[j],fm.favorites[j+1],sizeof(fm.favorites[j]));
+                --fm.favorite_count;save_session();status_text(nova_text(L"已移除目录收藏。",L"Folder removed from favorites."));break;
+            }
+        }else{
+            if(fm.favorite_count>=FAVORITE_LIMIT){status_text(nova_text(L"收藏已满（32 项）。",L"Favorites are full (32 items)."));return;}
+            lstrcpynW(fm.favorites[fm.favorite_count++],t->location,LOCATION_SIZE);save_session();status_text(nova_text(L"已收藏当前目录。",L"Current folder added to favorites."));
+        }
+        break;
+    }
+    case 2:{ /* builtin place 0..3 */
+        if(!t||param<0||param>3)return;
+        const wchar_t *places[]={HOME,L"shell:Desktop",L"shell:Downloads",L"shell:Profile"};
+        if(t->remote)add_tab(t->pane,places[param]);else navigate(t,places[param]);
+        break;
+    }
+    case 3:{ /* custom favorite */
+        if(!t||param<0||param>=fm.favorite_count)return;
+        const wchar_t *target=fm.favorites[param];int64_t a=0,b=0;
+        ssh_location_parse(t->location,&a,NULL);ssh_location_parse(target,&b,NULL);
+        if(a!=b)add_tab(t->pane,target);else navigate(t,target);
+        break;
+    }
+    case 4: view_menu_apply(param+1); break;
+    case 5: view_menu_apply(20); break;
+    case 6: command(&fm.panes[fm.active],C_SERVERS); break;
+    case 7: SendMessageW(fm.window,WM_COMMAND,C_HELP,0); break;
+    case 8: open_command_manager(); break;
+    }
+}
+void file_manager_set_status(const wchar_t *text){
+    if(fm.window&&fm.status&&text&&*text)status_text(text);
+}
 void file_manager_appearance_changed(void){
     if(!fm.window)return;
     HBRUSH next_bg=CreateSolidBrush(nova_theme_bg()),next_panel=CreateSolidBrush(nova_theme_panel()),next_input=CreateSolidBrush(nova_theme_input());

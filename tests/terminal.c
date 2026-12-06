@@ -2,14 +2,7 @@
 #include <assert.h>
 #include <stdio.h>
 BOOL nova_english=FALSE;
-BOOL nova_light_theme=FALSE;
-wchar_t nova_font_family[32]=L"Microsoft YaHei UI";
-int nova_font_size=15;
-BOOL nova_font_medium=FALSE;
-wchar_t nova_terminal_font_family[32]=L"Consolas";
-int nova_terminal_font_size=14;
-int nova_workspace_icon_size=40;
-int nova_files_icon_size=16;
+NOVA_DEFINE_THEME_GLOBALS();
 static char sent[65536];static size_t sent_length;static int sends,resize_columns,resize_rows;
 static BOOL capture(void *context,const char *data,size_t length){(void)context;assert(sent_length+length<sizeof(sent));memcpy(sent+sent_length,data,length);sent_length+=length;sent[sent_length]=0;sends++;return TRUE;}
 static void resized(void *context,int columns,int rows){(void)context;resize_columns=columns;resize_rows=rows;}

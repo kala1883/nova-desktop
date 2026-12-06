@@ -4,13 +4,16 @@
 #include <iphlpapi.h>
 #include <netioapi.h>
 enum { MON_CPU,MON_RAM,MON_DISK,MON_GPU,MON_NET,MON_COUNT };
-enum { MON_ATTRS=5 };
+enum { MON_ATTRS=5, MON_MAX_CORES=16 };
 typedef struct { int columns,interval,order[MON_COUNT],mask[MON_COUNT]; } MonitorConfig;
 static MonitorConfig monitor={2,3000,{0,1,2,3,4},{1,1,1,1,3}};
 static double monitor_value[MON_COUNT][MON_ATTRS];
+static double monitor_core_load[MON_MAX_CORES];
+static int monitor_core_count;
+static int monitor_cpu_cores, monitor_cpu_threads;
 static const int monitor_attrs[MON_COUNT]={5,3,5,5,4};
 static const wchar_t *monitor_name(int kind){
-    switch(kind){case MON_CPU:return L"CPU";case MON_RAM:return nova_text(L"内存",L"RAM");case MON_DISK:return nova_text(L"硬盘",L"Disk");case MON_GPU:return L"GPU";default:return nova_text(L"网卡",L"Network");}
+    switch(kind){case MON_CPU:return L"CPU";case MON_RAM:return nova_text(L"内存",L"RAM");case MON_DISK:return nova_text(L"硬盘",L"Disk");case MON_GPU:return L"GPU";default:return nova_text(L"网络",L"Network");}
 }
 static const wchar_t *monitor_attr(int kind,int a){
     static const wchar_t *zh[MON_COUNT][MON_ATTRS]={{L"使用率",L"频率",L"核心温度",L"封装功耗",L"ACPI 热区"},{L"使用率",L"已用",L"可用"},{L"容量",L"读取",L"写入",L"活动率",L"温度"},{L"使用率",L"温度",L"显存",L"频率",L"功耗"},{L"下载",L"上传",L"链路速率",L"在线网卡"}};
@@ -55,7 +58,7 @@ typedef PDH_STATUS (WINAPI *MonArray)(PDH_HCOUNTER,DWORD,LPDWORD,LPDWORD,PPDH_FM
 typedef PDH_STATUS (WINAPI *MonClose)(PDH_HQUERY);
 static HMODULE monitor_pdh;
 static PDH_HQUERY monitor_query;
-static PDH_HCOUNTER monitor_counters[11];
+static PDH_HCOUNTER monitor_counters[12];
 static HMODULE monitor_iphlp;
 static DWORD (WINAPI *monitor_if_table)(PMIB_IF_TABLE2*);
 static VOID (WINAPI *monitor_if_free)(PVOID);
@@ -77,9 +80,39 @@ static HMODULE monitor_system_dll(const wchar_t *name){
     if(!n||n>=MAX_PATH-32)return NULL;
     lstrcatW(path,L"\\");lstrcatW(path,name);return LoadLibraryW(path);
 }
+static void monitor_probe_topology(void){
+    if(monitor_cpu_threads>0)return;
+    SYSTEM_INFO si={0};GetSystemInfo(&si);
+    monitor_cpu_threads=(int)si.dwNumberOfProcessors;
+    typedef BOOL (WINAPI *GetLogProcExFn)(LOGICAL_PROCESSOR_RELATIONSHIP,PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,PDWORD);
+    HMODULE k32=GetModuleHandleW(L"kernel32.dll");
+    GetLogProcExFn fn=k32?(GetLogProcExFn)(void*)GetProcAddress(k32,"GetLogicalProcessorInformationEx"):NULL;
+    if(!fn){monitor_cpu_cores=monitor_cpu_threads;return;}
+    DWORD len=0;
+    fn(RelationProcessorCore,NULL,&len);
+    if(len&&len<256*1024){
+        BYTE *buf=(BYTE*)HeapAlloc(GetProcessHeap(),0,len);
+        if(buf){
+            if(fn(RelationProcessorCore,(PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)buf,&len)){
+                int cores=0;DWORD off=0;
+                while(off<len){
+                    PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX info=(PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)(buf+off);
+                    if(info->Relationship==RelationProcessorCore)cores++;
+                    if(!info->Size)break;
+                    off+=info->Size;
+                }
+                if(cores>0)monitor_cpu_cores=cores;
+            }
+            HeapFree(GetProcessHeap(),0,buf);
+        }
+    }
+    if(monitor_cpu_cores<=0)monitor_cpu_cores=monitor_cpu_threads;
+}
 static void monitor_init(void){
     if(monitor_initialized)return;
-    monitor_initialized=TRUE;monitor_pdh=monitor_system_dll(L"pdh.dll");if(!monitor_pdh)return;
+    monitor_initialized=TRUE;
+    monitor_probe_topology();
+    monitor_pdh=monitor_system_dll(L"pdh.dll");if(!monitor_pdh)return;
     MonOpen open=(MonOpen)(void*)GetProcAddress(monitor_pdh,"PdhOpenQueryW");
     MonAdd add=(MonAdd)(void*)GetProcAddress(monitor_pdh,"PdhAddEnglishCounterW");
     monitor_collect=(MonCollect)(void*)GetProcAddress(monitor_pdh,"PdhCollectQueryData");
@@ -87,10 +120,23 @@ static void monitor_init(void){
     monitor_array=(MonArray)(void*)GetProcAddress(monitor_pdh,"PdhGetFormattedCounterArrayW");
     monitor_close_query=(MonClose)(void*)GetProcAddress(monitor_pdh,"PdhCloseQuery");
     if(!open||!add||!monitor_collect||!monitor_get||!monitor_array||!monitor_close_query||open(NULL,0,&monitor_query)!=0)return;
-    const wchar_t *paths[]={L"\\Processor Information(_Total)\\Processor Frequency",L"\\PhysicalDisk(_Total)\\Disk Read Bytes/sec",L"\\PhysicalDisk(_Total)\\Disk Write Bytes/sec",L"\\PhysicalDisk(_Total)\\% Disk Time",L"\\GPU Engine(*)\\Utilization Percentage",L"\\Network Interface(*)\\Bytes Received/sec",L"\\Network Interface(*)\\Bytes Sent/sec",L"\\GPU Adapter Memory(*)\\Dedicated Usage",L"\\Network Interface(*)\\Current Bandwidth",L"\\Energy Meter(RAPL_Package0_PKG)\\Power",L"\\Thermal Zone Information(*)\\Temperature"};
+    const wchar_t *paths[]={
+        L"\\Processor Information(_Total)\\Processor Frequency",
+        L"\\PhysicalDisk(_Total)\\Disk Read Bytes/sec",
+        L"\\PhysicalDisk(_Total)\\Disk Write Bytes/sec",
+        L"\\PhysicalDisk(_Total)\\% Disk Time",
+        L"\\GPU Engine(*)\\Utilization Percentage",
+        L"\\Network Interface(*)\\Bytes Received/sec",
+        L"\\Network Interface(*)\\Bytes Sent/sec",
+        L"\\GPU Adapter Memory(*)\\Dedicated Usage",
+        L"\\Network Interface(*)\\Current Bandwidth",
+        L"\\Energy Meter(RAPL_Package0_PKG)\\Power",
+        L"\\Thermal Zone Information(*)\\Temperature",
+        L"\\Processor(*)\\% Processor Time"
+    };
     int available=0;
-    for(int i=0;i<11;i++)if(add(monitor_query,paths[i],0,&monitor_counters[i])==0)available++;else monitor_counters[i]=NULL;
-    nova_log_write(NOVA_LOG_INFO,"monitor","counters_ready",L"available=%d total=11",available);
+    for(int i=0;i<12;i++)if(add(monitor_query,paths[i],0,&monitor_counters[i])==0)available++;else monitor_counters[i]=NULL;
+    nova_log_write(NOVA_LOG_INFO,"monitor","counters_ready",L"available=%d total=12",available);
 }
 static double monitor_counter(int i,BOOL array,BOOL maximum){
     if(!monitor_counters[i])return -1;
@@ -102,6 +148,23 @@ static double monitor_counter(int i,BOOL array,BOOL maximum){
     if(monitor_array(monitor_counters[i],PDH_FMT_DOUBLE,&bytes,&count,items)==0)
         for(DWORD j=0;j<count;j++)if(items[j].FmtValue.CStatus<=1&&items[j].FmtValue.doubleValue>=0){double x=items[j].FmtValue.doubleValue;if(result<0)result=x;else if(maximum){if(x>result)result=x;}else result+=x;}
     HeapFree(GetProcessHeap(),0,items);return result;
+}
+static void monitor_sample_cores(void){
+    monitor_core_count=0;
+    if(!monitor_counters[11]||!monitor_array)return;
+    DWORD bytes=0,count=0;
+    if(monitor_array(monitor_counters[11],PDH_FMT_DOUBLE,&bytes,&count,NULL)!=(PDH_STATUS)0x800007D2L||!bytes||bytes>4*1024*1024)return;
+    PPDH_FMT_COUNTERVALUE_ITEM_W items=HeapAlloc(GetProcessHeap(),0,bytes);if(!items)return;
+    if(monitor_array(monitor_counters[11],PDH_FMT_DOUBLE,&bytes,&count,items)==0){
+        for(DWORD j=0;j<count&&monitor_core_count<MON_MAX_CORES;j++){
+            if(!items[j].szName||!lstrcmpiW(items[j].szName,L"_Total"))continue;
+            if(items[j].FmtValue.CStatus<=1&&items[j].FmtValue.doubleValue>=0){
+                double v=items[j].FmtValue.doubleValue;if(v>100.0)v=100.0;
+                monitor_core_load[monitor_core_count++]=v;
+            }
+        }
+    }
+    HeapFree(GetProcessHeap(),0,items);
 }
 /* NVML is optional and loaded only from the system directory, never the current directory. */
 static void monitor_gpu_sensors(void){
@@ -159,7 +222,6 @@ static double monitor_disk_temp_parse(const BYTE *buffer,DWORD returned){
     double highest=-1;
     for(WORD i=0;i<header.count;i++){
         NovaTempInfo info;memcpy(&info,buffer+sizeof(header)+i*sizeof(info),sizeof(info));
-        /* The dashboard treats negative values as unavailable. Ignore unknown sentinel and implausible readings. */
         if(info.temperature>=0&&info.temperature<=200&&info.temperature>highest)highest=info.temperature;
     }
     return highest;
@@ -190,7 +252,7 @@ static void monitor_sample_extra(const MEMORYSTATUSEX *ms){
     if(monitor.mask[MON_DISK]){DWORD drives=GetLogicalDrives();double total=0,free_bytes=0;
         for(int i=0;i<26;i++)if(drives&(1UL<<i)){wchar_t root[]={L'A'+i,L':',L'\\',0};ULARGE_INTEGER capacity,free_space;if(GetDriveTypeW(root)==DRIVE_FIXED&&GetDiskFreeSpaceExW(root,NULL,&capacity,&free_space)){total+=(double)capacity.QuadPart;free_bytes+=(double)free_space.QuadPart;}}
         if(total>0)monitor_value[MON_DISK][0]=100.0*(total-free_bytes)/total;}
-    if(test_mode)return;
+    if(test_mode){monitor_probe_topology();return;}
     monitor_init();
     if(monitor_query&&monitor_collect(monitor_query)==0){
         monitor_value[MON_CPU][1]=monitor_counter(0,FALSE,FALSE);
@@ -204,6 +266,7 @@ static void monitor_sample_extra(const MEMORYSTATUSEX *ms){
         monitor_value[MON_NET][1]=monitor_scaled(monitor_counter(6,TRUE,FALSE),1000000);
         monitor_value[MON_GPU][2]=monitor_scaled(monitor_counter(7,TRUE,FALSE),1073741824.0);
         monitor_value[MON_NET][2]=monitor_scaled(monitor_counter(8,TRUE,FALSE),1000000);
+        if(monitor.mask[MON_CPU])monitor_sample_cores();
     }
     if(monitor.mask[MON_DISK])monitor_value[MON_DISK][4]=monitor_disk_temperature();
     if(monitor.mask[MON_GPU])monitor_gpu_sensors();

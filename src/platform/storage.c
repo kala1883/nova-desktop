@@ -68,9 +68,15 @@ static BOOL validate_font_name(const wchar_t *key){
     sqlite3_finalize(s);return ok;
 }
 static BOOL validate_preferences(void){
-    const wchar_t *flags[]={L"AlwaysOnTop",L"DesktopMode",L"Language",L"SidebarCollapsed",L"LightTheme",L"FontMedium"};
+    const wchar_t *flags[]={L"AlwaysOnTop",L"DesktopMode",L"Language",L"SidebarCollapsed",L"LightTheme",L"FontMedium",
+        L"TranslucentEffects",L"AnimationEnabled",L"DockFloating",L"DockFisheye",L"DockEdgeFade"};
     for(unsigned i=0;i<sizeof(flags)/sizeof(flags[0]);i++)if(!validate_number(L"app",L"Nova",flags[i],0,1))return FALSE;
     if(!validate_number(L"app",L"Nova",L"Active",0,MAX_WORKSPACES-1))return FALSE;
+    if(!validate_number(L"app",L"Nova",L"ThemeStyle",0,1)||!validate_number(L"app",L"Nova",L"ColorMode",0,2))return FALSE;
+    if(!validate_number(L"app",L"Nova",L"AccentPreset",0,6)||!validate_number(L"app",L"Nova",L"UiDensity",0,2))return FALSE;
+    if(!validate_number(L"app",L"Nova",L"DockMaxScale",110,200)||!validate_number(L"app",L"Nova",L"DockIconGap",4,24))return FALSE;
+    if(!validate_number(L"app",L"Nova",L"DockEdgeZone",32,120)||!validate_number(L"app",L"Nova",L"DockScrollSpeed",150,900))return FALSE;
+    if(!validate_number(L"app",L"Nova",L"DockAnimSpeed",50,200)||!validate_number(L"app",L"Nova",L"DockLabelMode",0,2))return FALSE;
     if(!validate_number(L"app",L"Nova",L"FontSize",12,22)||!validate_number(L"app",L"Nova",L"TerminalFontSize",10,24))return FALSE;
     if(!validate_number(L"app",L"Nova",L"WorkspaceIconSize",24,96)||!validate_number(L"app",L"Nova",L"FilesIconSize",16,128))return FALSE;
     if(!validate_font_name(L"FontFamily")||!validate_font_name(L"TerminalFontFamily"))return FALSE;
@@ -108,7 +114,7 @@ static BOOL store_open_impl(const wchar_t *directory,const wchar_t *legacy){
     if(ok)ok=execute("PRAGMA foreign_keys=ON");
     if(ok)ok=validate_preferences();
     if(ok){
-        sqlite3_stmt *s=prepare("SELECT NOT EXISTS (SELECT 1 FROM pragma_foreign_key_check) AND NOT EXISTS (SELECT 1 FROM workspaces GROUP BY position HAVING count(*)>1) AND NOT EXISTS (SELECT 1 FROM items GROUP BY workspace_id,position HAVING count(*)>1 OR count(*)>20)");
+        sqlite3_stmt *s=prepare("SELECT NOT EXISTS (SELECT 1 FROM pragma_foreign_key_check) AND NOT EXISTS (SELECT 1 FROM workspaces GROUP BY position HAVING count(*)>1) AND NOT EXISTS (SELECT 1 FROM items GROUP BY workspace_id,position HAVING count(*)>1) AND NOT EXISTS (SELECT 1 FROM items GROUP BY workspace_id HAVING count(*)>64)");
         ok=s&&sqlite3_step(s)==SQLITE_ROW&&sqlite3_column_int(s,0)==1;sqlite3_finalize(s);
     }
     if(ok){
@@ -192,7 +198,7 @@ static BOOL save_workspaces_impl(Workspace *spaces,int count,int active,BOOL pin
     s=prepare("DELETE FROM workspaces WHERE id NOT IN (?,?,?,?,?,?,?,?)");
     if(!s)ok=FALSE;else{for(int i=0;i<MAX_WORKSPACES;i++)sqlite3_bind_int64(s,i+1,i<count?spaces[i].id:0);ok=finish(s)&&ok;}
     /* Remove absent items, but leave unchanged rows/pages untouched. */
-    char removal[256]="DELETE FROM items WHERE workspace_id=? AND id NOT IN (";
+    char removal[512]="DELETE FROM items WHERE workspace_id=? AND id NOT IN (";
     for(int i=0;i<MAX_APPS;i++)strcat(removal,i?",?":"?");
     strcat(removal,")");
     for(int i=0;i<count&&ok;i++)if(spaces[i].items_loaded){

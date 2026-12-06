@@ -5,14 +5,7 @@
 #include <assert.h>
 #include "ssh_saved_login.h"
 BOOL nova_english=FALSE;
-BOOL nova_light_theme=FALSE;
-wchar_t nova_font_family[32]=L"Microsoft YaHei UI";
-int nova_font_size=15;
-BOOL nova_font_medium=FALSE;
-wchar_t nova_terminal_font_family[32]=L"Consolas";
-int nova_terminal_font_size=14;
-int nova_workspace_icon_size=40;
-int nova_files_icon_size=16;
+NOVA_DEFINE_THEME_GLOBALS();
 static HWND preview_view;
 static LRESULT CALLBACK fixture_proc(HWND window,UINT message,WPARAM wp,LPARAM lp){
     if(message==WM_SIZE&&preview_view)MoveWindow(preview_view,0,0,LOWORD(lp),HIWORD(lp),TRUE);

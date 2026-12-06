@@ -2,7 +2,7 @@
 #define NOVA_WORKSPACE_H
 #include <wchar.h>
 #define MAX_WORKSPACES 8
-#define MAX_APPS 20
+#define MAX_APPS 64
 #define NOVA_PATH_CAP 260
 typedef struct { wchar_t name[64], target[NOVA_PATH_CAP]; long long id; } AppItem;
 typedef struct { wchar_t name[40]; int app_count; AppItem apps[MAX_APPS]; long long id; int items_loaded; } Workspace;

@@ -32,7 +32,7 @@ static BOOL valid_json(sqlite3 *db,const char *json){
         " AND json_type(?1,'$.initialized') IN ('true','false')"
         " AND json_type(?1,'$.settings')='array' AND json_array_length(?1,'$.settings')<=4096"
         " AND json_type(?1,'$.workspaces')='array' AND json_array_length(?1,'$.workspaces')<=8"
-        " AND json_type(?1,'$.items')='array' AND json_array_length(?1,'$.items')<=160"
+        " AND json_type(?1,'$.items')='array' AND json_array_length(?1,'$.items')<=512"
         " AND NOT EXISTS (SELECT 1 FROM json_tree(?1) WHERE type='text' AND instr(atom,char(0))>0)"
         " AND NOT EXISTS (SELECT 1 FROM json_tree(?1) WHERE parent IS NOT NULL AND typeof(key)='text' GROUP BY parent,key HAVING count(*)>1)"
         " AND (json_extract(?1,'$.initialized') OR (json_array_length(?1,'$.settings')=0 AND json_array_length(?1,'$.workspaces')=0 AND json_array_length(?1,'$.items')=0))) IS TRUE";
@@ -58,7 +58,7 @@ static BOOL valid_json(sqlite3 *db,const char *json){
         " AND json_type(value,'$.workspace_id')='text' AND length(json_extract(value,'$.workspace_id')) BETWEEN 1 AND 19"
         " AND json_extract(value,'$.workspace_id') NOT GLOB '*[^0-9]*' AND substr(json_extract(value,'$.workspace_id'),1,1) BETWEEN '1' AND '9'"
         " AND (length(json_extract(value,'$.workspace_id'))<19 OR json_extract(value,'$.workspace_id')<='9223372036854775807')"
-        " AND json_type(value,'$.position')='integer' AND json_extract(value,'$.position') BETWEEN 0 AND 19"
+        " AND json_type(value,'$.position')='integer' AND json_extract(value,'$.position') BETWEEN 0 AND 63"
         " AND json_type(value,'$.name')='text' AND length(json_extract(value,'$.name')) BETWEEN 1 AND 63"
         " AND json_type(value,'$.target')='text' AND length(json_extract(value,'$.target')) BETWEEN 1 AND 259) IS NOT TRUE)";
     if(!sql_text(db,settings,json)||!sql_text(db,workspaces,json)||!sql_text(db,items,json))return FALSE;

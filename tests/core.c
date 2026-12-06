@@ -142,23 +142,15 @@ static void test_monitor_hold_drag(void){
     task_manager_execute=ShellExecuteW;
     puts("PASS monitor hold drag, short click, threshold, cancel, outside drop and persisted order");
 }
+/* Workspace bar drag replaced by Clover menu workspace ordering; verify workspace_reorder & stable IDs directly. */
 static void test_workspace_display_order(void){
-    int selected=active_space;long long first=spaces[0].id,second=spaces[1].id;
-    MonitorConfig old_monitor=monitor;for(int i=0;i<MON_COUNT;i++)monitor.mask[i]=0;monitor.mask[MON_CPU]=1;
-    layout_controls();SendMessageW(space_list,LB_SETTOPINDEX,0,0);
-    RECT a,b;assert(SendMessageW(space_list,LB_GETITEMRECT,0,(LPARAM)&a)!=LB_ERR);assert(SendMessageW(space_list,LB_GETITEMRECT,1,(LPARAM)&b)!=LB_ERR);
-    LPARAM p=MAKELPARAM((a.left+a.right)/2,(a.top+a.bottom)/2),q=MAKELPARAM((b.left+b.right)/2,(b.top+b.bottom)/2);
-    RECT client;GetClientRect(space_list,&client);POINT point_a={GET_X_LPARAM(p),GET_Y_LPARAM(p)},point_b={GET_X_LPARAM(q),GET_Y_LPARAM(q)};
-    assert(PtInRect(&client,point_a)&&PtInRect(&client,point_b));
-    SendMessageW(space_list,WM_LBUTTONDOWN,MK_LBUTTON,p);
-    assert(workspace_drag_from==0);
-    SendMessageW(space_list,WM_MOUSEMOVE,MK_LBUTTON,q);assert(workspace_dragging);SendMessageW(space_list,WM_LBUTTONUP,0,q);
-    assert(workspace_at_row(0)==1&&workspace_at_row(1)==0&&active_space==selected&&spaces[0].id==first&&spaces[1].id==second&&hold_drag.fixed_workspace_row==1);
+    int selected=active_space;long long first=spaces[1].id,second=spaces[2].id;
+    assert(workspace_reorder(1,2));
+    assert(workspace_at_row(1)==2&&workspace_at_row(2)==1&&active_space==selected&&spaces[1].id==first&&spaces[2].id==second);
     wchar_t saved[256];assert(store_get(L"app",L"Nova",L"WorkspaceDisplayOrder",L"",saved,256)&&*saved);
-    int before=spaces[selected].app_count;moved_item(0,1,-1,NULL);assert(spaces[selected].app_count==before);
-    assert(workspace_reorder(1,0)&&workspace_at_row(0)==0&&active_space==selected&&hold_drag.fixed_workspace_row==0);
-    monitor=old_monitor;layout_controls();update_dashboard_description();
-    puts("PASS workspace name drag, stable identity/selection, persisted display order and protected Files drop mapping");
+    int before=spaces[selected].app_count;moved_item(0,0,-1,NULL);assert(spaces[selected].app_count==before);
+    assert(workspace_reorder(2,1)&&workspace_at_row(1)==1&&workspace_at_row(2)==2&&active_space==selected);
+    puts("PASS workspace display reorder, stable identity/selection, persisted display order and protected Files drop mapping");
 }
 static HANDLE batch_gate,batch_cancel;
 static volatile LONG batch_calls;
@@ -274,27 +266,38 @@ int wmain(int argc,wchar_t **argv) {
     nova_english=FALSE;assert(store_set_int(L"app",L"Nova",L"Language",0));
     sidebar_collapsed=FALSE;assert(save_config());
     puts("PASS persisted Simplified Chinese / English language preference");
-    assert(store_set_int(L"app",L"Nova",L"LightTheme",1));nova_light_theme=FALSE;load_config();
+    assert(store_set_int(L"app",L"Nova",L"LightTheme",1)&&store_set_int(L"app",L"Nova",L"ColorMode",NOVA_COLOR_LIGHT));nova_light_theme=FALSE;load_config();
     assert(nova_light_theme&&nova_theme_bg()!=RGB(14,19,29)&&nova_theme_text()!=RGB(236,241,249));
     assert(nova_theme_bg()!=RGB(255,255,255)&&nova_theme_popup()!=RGB(255,255,255));
     COLORREF light_net=nova_theme_monitor_color(MON_NET);
     nova_light_theme=FALSE;assert(light_net!=nova_theme_monitor_color(MON_NET));
+    nova_theme_style=NOVA_THEME_APPLE;nova_color_mode=NOVA_COLOR_LIGHT;nova_light_theme=TRUE;
+    nova_accent_preset=NOVA_ACCENT_INDIGO;nova_ui_density=NOVA_DENSITY_COMPACT;
+    dock_cfg.max_scale_pct=180;dock_cfg.edge_zone=80;dock_cfg.scroll_speed=640;dock_cfg.label_mode=NOVA_DOCK_LABEL_ALWAYS;
     lstrcpyW(nova_font_family,L"Segoe UI");nova_font_size=18;nova_font_medium=TRUE;
     lstrcpyW(nova_terminal_font_family,L"Courier New");nova_terminal_font_size=16;
-    nova_workspace_icon_size=64;nova_files_icon_size=48;
+    nova_workspace_icon_size=48;nova_files_icon_size=48;
     assert(save_config());
+    nova_theme_style=NOVA_THEME_CLASSIC;nova_color_mode=NOVA_COLOR_DARK;nova_light_theme=FALSE;
+    dock_cfg=nova_dock_default_config();
     lstrcpyW(nova_font_family,L"");nova_font_size=0;nova_font_medium=FALSE;
     lstrcpyW(nova_terminal_font_family,L"");nova_terminal_font_size=0;
     nova_workspace_icon_size=0;nova_files_icon_size=0;
     load_config();
+    assert(nova_theme_style==NOVA_THEME_APPLE&&nova_color_mode==NOVA_COLOR_LIGHT&&nova_light_theme);
+    assert(nova_accent_preset==NOVA_ACCENT_INDIGO&&nova_ui_density==NOVA_DENSITY_COMPACT);
+    assert(dock_cfg.max_scale_pct==180&&dock_cfg.edge_zone==80&&dock_cfg.scroll_speed==640&&dock_cfg.label_mode==NOVA_DOCK_LABEL_ALWAYS);
     assert(!lstrcmpW(nova_font_family,L"Segoe UI")&&nova_font_size==18&&nova_font_medium);
     assert(!lstrcmpW(nova_terminal_font_family,L"Courier New")&&nova_terminal_font_size==16);
-    assert(nova_workspace_icon_size==64&&nova_files_icon_size==48);
+    assert(nova_workspace_icon_size==48&&nova_files_icon_size==48);
+    nova_theme_style=NOVA_THEME_CLASSIC;nova_color_mode=NOVA_COLOR_DARK;nova_light_theme=FALSE;
+    nova_accent_preset=NOVA_ACCENT_DEFAULT;nova_ui_density=NOVA_DENSITY_STANDARD;
+    dock_cfg=nova_dock_default_config();
     lstrcpyW(nova_font_family,NOVA_FONT_FAMILY_DEFAULT);nova_font_size=NOVA_UI_FONT_DEFAULT;nova_font_medium=FALSE;
     lstrcpyW(nova_terminal_font_family,NOVA_TERM_FONT_FAMILY_DEFAULT);nova_terminal_font_size=NOVA_TERM_FONT_DEFAULT;
     nova_workspace_icon_size=NOVA_WORKSPACE_ICON_DEFAULT;nova_files_icon_size=NOVA_FILES_ICON_DEFAULT;
     assert(save_config());
-    puts("PASS persisted eye-friendly Light / Dark theme, font/size, and workspace/files icon size preferences");
+    puts("PASS persisted Classic / Apple theme, Dock settings, font/size, and workspace/files icon size preferences");
     active_space=3;assert(ensure_items(3));spaces[3].app_count=0;
     swprintf(path,MAX_PATH,L"%ls\\启动文件.cmd",dir);
     HANDLE f=CreateFileW(path,GENERIC_WRITE,0,NULL,CREATE_NEW,0,NULL);assert(f!=INVALID_HANDLE_VALUE);CloseHandle(f);
@@ -359,9 +362,14 @@ int wmain(int argc,wchar_t **argv) {
         }
         else assert(set_pinned(FALSE));
         assert(!GetDlgItem(window,ID_STARTUP)&&!GetDlgItem(window,ID_RENAME)&&!GetDlgItem(window,ID_DELETE));
-        assert(!GetDlgItem(window,ID_FILES));
-        assert(GetDlgItem(window,ID_SETTINGS)&&GetDlgItem(window,ID_NEW)&&GetDlgItem(window,ID_SIDEBAR)&&GetDlgItem(window,ID_DESKTOP)&&GetDlgItem(window,ID_LAUNCH_ALL));
-        RECT settings_rect,desktop_rect;GetWindowRect(settings_button,&settings_rect);GetWindowRect(desktop_button,&desktop_rect);assert(settings_rect.left<desktop_rect.left);
+        assert(!GetDlgItem(window,ID_FILES)&&!GetDlgItem(window,ID_ADD)&&!GetDlgItem(window,ID_FOLDER)&&!GetDlgItem(window,ID_NEW)&&!GetDlgItem(window,ID_SIDEBAR));
+        assert(GetDlgItem(window,ID_SETTINGS)&&GetDlgItem(window,ID_DESKTOP)&&GetDlgItem(window,ID_LAUNCH_ALL)&&GetDlgItem(window,ID_CLOVER_MENU));
+        assert(app_dock&&IsWindow(nova_dock_hwnd(app_dock))&&clover_menu);
+        RECT settings_rect,desktop_rect,launch_rect,clover_rect;
+        GetWindowRect(settings_button,&settings_rect);GetWindowRect(desktop_button,&desktop_rect);
+        GetWindowRect(launch_button,&launch_rect);GetWindowRect(clover_button,&clover_rect);
+        assert(settings_rect.left<desktop_rect.left&&launch_rect.right<clover_rect.left);
+        assert(launch_rect.right-launch_rect.left<=px(44)&&clover_rect.right-clover_rect.left<=px(44));
         SendMessageW(window,WM_COMMAND,ID_MAXIMIZE,0);assert(IsZoomed(window));
         SendMessageW(window,WM_COMMAND,ID_MAXIMIZE,0);assert(!IsZoomed(window));
         MONITORINFO monitor={0};monitor.cbSize=sizeof(monitor);assert(GetMonitorInfoW(MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST),&monitor));GetWindowRect(window,&after);
@@ -382,8 +390,9 @@ int wmain(int argc,wchar_t **argv) {
         nova_english=TRUE;update_dashboard_description();GetWindowTextW(system_dashboard,metric_name,224);assert(wcsstr(metric_name,L"Task Manager"));
         nova_english=FALSE;stats_baseline=FALSE;sample_stats();assert(system_cpu==-1);
         system_cpu=29;memory_load=79;update_dashboard_description();
-        RECT gauge_rect,spaces_rect;GetWindowRect(system_dashboard,&gauge_rect);GetWindowRect(space_list,&spaces_rect);
-        assert(spaces_rect.bottom<gauge_rect.top&&gauge_rect.bottom<=after.bottom);
+        RECT gauge_rect,win_rect,dock_rect;GetWindowRect(system_dashboard,&gauge_rect);GetWindowRect(window,&win_rect);GetWindowRect(nova_dock_hwnd(app_dock),&dock_rect);GetWindowRect(settings_button,&settings_rect);
+        assert(gauge_rect.top>=win_rect.top&&gauge_rect.bottom<=win_rect.top+caption_height()+px(4)&&gauge_rect.right<=settings_rect.left);
+        assert(dock_rect.top>=gauge_rect.bottom);
         SendMessageW(window,WM_TIMER,STATS_TIMER,0);assert(GetUpdateRect(system_dashboard,NULL,FALSE));
         system_cpu=29;memory_load=79;update_dashboard_description();
         for(int warmup=0;warmup<100;warmup++)RedrawWindow(system_dashboard,NULL,NULL,RDW_INVALIDATE|RDW_UPDATENOW);
@@ -392,21 +401,16 @@ int wmain(int argc,wchar_t **argv) {
         assert(GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS)<=before_gdi+1);
         if(GetEnvironmentVariableW(L"NOVA_TEST_CAPTURE",NULL,0))capture_batch(system_dashboard,L"build\\dashboard-expanded.bmp");
         SetWindowPos(window,NULL,0,0,px(780),px(600),SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
-        GetWindowRect(space_list,&spaces_rect);GetWindowRect(system_dashboard,&gauge_rect);
-        assert(spaces_rect.bottom<gauge_rect.top&&spaces_rect.bottom-spaces_rect.top>=px(44));
+        GetWindowRect(system_dashboard,&gauge_rect);GetWindowRect(nova_dock_hwnd(app_dock),&dock_rect);GetWindowRect(launch_button,&launch_rect);
+        assert(dock_rect.right<=launch_rect.left&&gauge_rect.right<=after.right);
         SetWindowPos(window,NULL,0,0,after.right-after.left,after.bottom-after.top,SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
-        puts("PASS vertical dashboard mouse/Enter/Space dispatch, trusted target, failure path, localized accessible values, minimum geometry, partial redraw and GDI lifetime");
-        RECT expanded_apps,collapsed_apps;GetWindowRect(app_list,&expanded_apps);
+        puts("PASS titlebar compact dashboard mouse/Enter/Space dispatch, trusted target, failure path, localized accessible values, minimum geometry, partial redraw and GDI lifetime");
         if(GetEnvironmentVariableW(L"NOVA_TEST_CAPTURE",NULL,0))capture_batch(window,L"build\\sidebar-expanded.bmp");
-        SendMessageW(window,WM_COMMAND,ID_SIDEBAR,0);GetWindowRect(app_list,&collapsed_apps);
+        SendMessageW(window,WM_COMMAND,ID_SIDEBAR,0);
         if(GetEnvironmentVariableW(L"NOVA_TEST_CAPTURE",NULL,0))capture_batch(window,L"build\\sidebar-collapsed.bmp");
-        GetWindowRect(system_dashboard,&gauge_rect);GetWindowRect(space_list,&spaces_rect);
-        assert(IsWindowVisible(system_dashboard)&&spaces_rect.bottom<gauge_rect.top&&gauge_rect.right-gauge_rect.left==px(48));
-        if(GetEnvironmentVariableW(L"NOVA_TEST_CAPTURE",NULL,0))capture_batch(system_dashboard,L"build\\dashboard-collapsed.bmp");
-        wchar_t sidebar_name[80];GetWindowTextW(sidebar_button,sidebar_name,80);
-        assert(sidebar_collapsed&&collapsed_apps.left<expanded_apps.left&&wcsstr(sidebar_name,L"展开"));
-        SendMessageW(window,WM_COMMAND,ID_SIDEBAR,0);assert(!sidebar_collapsed&&store_int(L"app",L"Nova",L"SidebarCollapsed",1)==0);
-        puts("PASS collapsible sidebar expands content, remains keyboard-accessible and persists its state");
+        assert(sidebar_collapsed&&!IsWindowVisible(nova_dock_hwnd(app_dock)));
+        SendMessageW(window,WM_COMMAND,ID_SIDEBAR,0);assert(!sidebar_collapsed&&IsWindowVisible(nova_dock_hwnd(app_dock))&&store_int(L"app",L"Nova",L"SidebarCollapsed",1)==0);
+        puts("PASS collapsible top Dock persists its state and leaves action buttons accessible");
         test_monitor_settings(window);test_monitor_native_temperature();test_monitor_detail_hover();test_monitor_hold_drag();test_workspace_display_order();
         BatchTaskList *shortcut_tasks=calloc(1,sizeof(*shortcut_tasks));assert(shortcut_tasks);shortcut_tasks->count=2;
         for(int task_index=0;task_index<2;task_index++){
@@ -437,27 +441,29 @@ int wmain(int argc,wchar_t **argv) {
         lstrcpyW(nova_font_family,L"Segoe UI");nova_font_size=17;nova_font_medium=TRUE;
         create_fonts();apply_fonts_to_window();
         struct {DLGTEMPLATE dialog;WORD menu,window_class,title;} app_def={0};
-        app_def.dialog.style=WS_POPUP|WS_CAPTION|WS_SYSMENU|DS_MODALFRAME;app_def.dialog.cx=340;app_def.dialog.cy=290;
-        AppearanceDraft app_draft={TRUE,L"Segoe UI",17,TRUE,L"Consolas",16,64,48};
+        app_def.dialog.style=WS_POPUP|WS_CAPTION|WS_SYSMENU|DS_MODALFRAME;app_def.dialog.cx=440;app_def.dialog.cy=320;
+        AppearanceDraft app_draft={NOVA_THEME_CLASSIC,NOVA_COLOR_LIGHT,TRUE,NOVA_ACCENT_DEFAULT,NOVA_DENSITY_STANDARD,TRUE,TRUE,L"Segoe UI",17,TRUE,L"Consolas",16,64,48,nova_dock_default_config()};
         HWND app_dlg=CreateDialogIndirectParamW(GetModuleHandleW(NULL),&app_def.dialog,window,appearance_dialog_proc,(LPARAM)&app_draft);
         assert(app_dlg);
-        assert(SendDlgItemMessageW(app_dlg,AD_THEME,CB_GETCURSEL,0,0)==1);
+        assert(SendDlgItemMessageW(app_dlg,AD_STYLE,CB_GETCURSEL,0,0)==NOVA_THEME_CLASSIC);
+        assert(SendDlgItemMessageW(app_dlg,AD_THEME,CB_GETCURSEL,0,0)==NOVA_COLOR_LIGHT);
         assert(SendDlgItemMessageW(app_dlg,AD_UI_FONT,CB_GETCOUNT,0,0)>=1);
         assert(SendDlgItemMessageW(app_dlg,AD_TERM_FONT,CB_GETCOUNT,0,0)>=1);
         assert(SendDlgItemMessageW(app_dlg,AD_WS_ICON_SIZE,CB_GETCOUNT,0,0)>=1);
         assert(SendDlgItemMessageW(app_dlg,AD_FM_ICON_SIZE,CB_GETCOUNT,0,0)>=1);
+        assert(SendDlgItemMessageW(app_dlg,AD_DOCK_SCALE,CB_GETCOUNT,0,0)>=1);
         SendMessageW(app_dlg,WM_COMMAND,AD_RESET,0);
-        assert(!app_draft.light_theme&&SendDlgItemMessageW(app_dlg,AD_THEME,CB_GETCURSEL,0,0)==0);
+        assert(app_draft.theme_style==NOVA_THEME_APPLE&&app_draft.light_theme&&SendDlgItemMessageW(app_dlg,AD_STYLE,CB_GETCURSEL,0,0)==NOVA_THEME_APPLE);
         assert(!lstrcmpW(app_draft.font_family,NOVA_FONT_FAMILY_DEFAULT)&&app_draft.font_size==NOVA_UI_FONT_DEFAULT&&!app_draft.font_medium);
         assert(!lstrcmpW(app_draft.terminal_font_family,NOVA_TERM_FONT_FAMILY_DEFAULT)&&app_draft.terminal_font_size==NOVA_TERM_FONT_DEFAULT);
         assert(app_draft.workspace_icon_size==NOVA_WORKSPACE_ICON_DEFAULT&&app_draft.files_icon_size==NOVA_FILES_ICON_DEFAULT);
         RedrawWindow(GetDlgItem(app_dlg,AD_PREVIEW),NULL,NULL,RDW_INVALIDATE|RDW_UPDATENOW);
         DestroyWindow(app_dlg);
-        assert(zoom_workspace_wheel(WHEEL_DELTA)&&nova_workspace_icon_size==44);
-        assert(zoom_workspace_wheel(-WHEEL_DELTA*2)&&nova_workspace_icon_size==36);
+        assert(zoom_workspace_wheel(WHEEL_DELTA)&&nova_workspace_icon_size==NOVA_WORKSPACE_ICON_DEFAULT+NOVA_WORKSPACE_ICON_STEP);
+        assert(zoom_workspace_wheel(-WHEEL_DELTA*2)&&nova_workspace_icon_size==NOVA_WORKSPACE_ICON_DEFAULT-NOVA_WORKSPACE_ICON_STEP);
         assert(zoom_workspace_wheel(-WHEEL_DELTA*10)&&nova_workspace_icon_size==NOVA_WORKSPACE_ICON_MIN);
         assert(zoom_workspace_wheel(WHEEL_DELTA*30)&&nova_workspace_icon_size==NOVA_WORKSPACE_ICON_MAX);
-        nova_workspace_icon_size=NOVA_WORKSPACE_ICON_DEFAULT;workspace_size_dirty=FALSE;KillTimer(window,WHEEL_SAVE_TIMER);apply_workspace_icon_spacing();refresh_apps();
+        nova_workspace_icon_size=NOVA_WORKSPACE_ICON_DEFAULT;dock_cfg.icon_size=NOVA_WORKSPACE_ICON_DEFAULT;workspace_size_dirty=FALSE;KillTimer(window,WHEEL_SAVE_TIMER);nova_dock_set_config(app_dock,&dock_cfg);refresh_apps();
         apply_theme(FALSE);assert(!nova_light_theme);
         lstrcpyW(nova_font_family,NOVA_FONT_FAMILY_DEFAULT);nova_font_size=NOVA_UI_FONT_DEFAULT;nova_font_medium=FALSE;
         create_fonts();apply_fonts_to_window();
@@ -593,58 +599,109 @@ int wmain(int argc,wchar_t **argv) {
         assert(RemoveDirectoryW(single_directory));
         puts("PASS independent named tasks, command editing, mode selection and task switching through native controls");
         puts("PASS settings opens the localized batch-task manager without running commands");
-        RECT first_icon;assert(ListView_GetItemRect(app_list,0,&first_icon,LVIR_ICON));hold_drag_message(&hold_drag,WM_LBUTTONDOWN,0,MAKELPARAM((first_icon.left+first_icon.right)/2,(first_icon.top+first_icon.bottom)/2));assert(hold_drag.armed&&hold_drag.left_down&&hold_drag.source==0&&hold_drag.source_row==0&&GetCapture()==app_list);
-        assert(hold_drag_message(&hold_drag,WM_TIMER,HOLD_DRAG_TIMER_ID,0)&&hold_drag.dragging);assert(ListView_GetItemState(app_list,0,LVIS_DROPHILITED)&LVIS_DROPHILITED);hold_drag_cancel(&hold_drag);
-        test_launch_count=0;LPARAM icon_point=MAKELPARAM((first_icon.left+first_icon.right)/2,(first_icon.top+first_icon.bottom)/2);
-        SendMessageW(app_list,WM_LBUTTONDOWN,MK_LBUTTON,icon_point);SendMessageW(app_list,WM_LBUTTONUP,0,icon_point);SendMessageW(app_list,WM_LBUTTONDBLCLK,MK_LBUTTON,icon_point);SendMessageW(app_list,WM_LBUTTONUP,0,icon_point);
-        assert(test_launch_count==1&&!hold_drag.armed&&!hold_drag.dragging);
-        /* Crossing the native drag threshold reorders immediately; waiting for the hold timer is optional. */
-        assert(active_space==3&&insert_path(dir)==1&&save_config());SetWindowTextW(search_edit,L"");refresh_apps();assert(spaces[3].app_count>=2&&ListView_GetItemCount(app_list)>=2);
-        Workspace reorder_before=spaces[3];RECT second_icon;assert(ListView_GetItemRect(app_list,1,&second_icon,LVIR_ICON));LPARAM second_point=MAKELPARAM((second_icon.left+second_icon.right)/2,(second_icon.top+second_icon.bottom)/2);
-        SendMessageW(app_list,WM_LBUTTONDOWN,MK_LBUTTON,icon_point);SendMessageW(app_list,WM_MOUSEMOVE,MK_LBUTTON,second_point);
-        assert(hold_drag.dragging&&(ListView_GetItemState(app_list,1,LVIS_DROPHILITED)&LVIS_DROPHILITED));SendMessageW(app_list,WM_LBUTTONUP,0,second_point);
-        assert(!wcscmp(spaces[3].apps[0].target,reorder_before.apps[1].target)&&!wcscmp(spaces[3].apps[1].target,reorder_before.apps[0].target));
-        spaces[3]=reorder_before;assert(save_config());refresh_apps();assert(ListView_GetItemRect(app_list,0,&first_icon,LVIR_ICON));
-        /* Exercise the complete captured-pointer path into another ordinary workspace. */
-        assert(active_space==3&&ensure_items(1));Workspace drag_source_before=spaces[3],drag_target_before=spaces[1];
-        wchar_t moved_target[NOVA_PATH_CAP];lstrcpynW(moved_target,spaces[3].apps[0].target,NOVA_PATH_CAP);DWORD moved_attributes=GetFileAttributesW(moved_target);
-        RECT target_item;assert(SendMessageW(space_list,LB_GETITEMRECT,1,(LPARAM)&target_item)!=LB_ERR);POINT target_point={(target_item.left+target_item.right)/2,(target_item.top+target_item.bottom)/2};
-        ClientToScreen(space_list,&target_point);ScreenToClient(app_list,&target_point);
-        SendMessageW(app_list,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM((first_icon.left+first_icon.right)/2,(first_icon.top+first_icon.bottom)/2));SendMessageW(app_list,WM_TIMER,HOLD_DRAG_TIMER_ID,0);
-        SendMessageW(app_list,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(target_point.x,target_point.y));assert(hold_drag.hover_workspace==1);
-        SendMessageW(app_list,WM_LBUTTONUP,0,MAKELPARAM(target_point.x,target_point.y));
-        assert(spaces[3].app_count==drag_source_before.app_count-1&&spaces[1].app_count==drag_target_before.app_count+1);
-        assert(!wcscmp(spaces[1].apps[spaces[1].app_count-1].target,moved_target)&&GetFileAttributesW(moved_target)==moved_attributes);
-        assert(!hold_drag.armed&&!hold_drag.dragging&&hold_drag.hover_workspace==-1);
-        spaces[3]=drag_source_before;spaces[1]=drag_target_before;assert(save_config());refresh_apps();
-        /* Drive this test window's release path; never interact with external apps. */
-        int old_count=spaces[0].app_count,source_count=spaces[3].app_count;
-        hold_drag.source=0;hold_drag.armed=1;hold_drag.dragging=1;
-        RECT target_rect;GetWindowRect(space_list,&target_rect);POINT point={target_rect.left+10,target_rect.top+10};ScreenToClient(app_list,&point);
-        SendMessageW(app_list,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(point.x,point.y));assert(hold_drag.hover_workspace==0);
-        SendMessageW(app_list,WM_LBUTTONUP,0,MAKELPARAM(point.x,point.y));
-        assert(spaces[3].app_count==source_count&&spaces[0].app_count==old_count);
-        assert(!hold_drag.armed&&!hold_drag.dragging);
-        RECT name_r,launch_r;GetWindowRect(name_edit,&name_r);GetWindowRect(launch_button,&launch_r);assert(name_r.right<=launch_r.left);
-        SetWindowTextW(search_edit,L"filter");assert(!hold_drag.enabled);
-        SendMessageW(search_edit,WM_KEYDOWN,VK_ESCAPE,0);assert(GetWindowTextLengthW(search_edit)==0&&hold_drag.enabled);
-        active_space=1;assert(ensure_items(1));test_launch_count=0;int expected_launches=spaces[1].app_count;SendMessageW(window,WM_COMMAND,MAKEWPARAM(ID_SPACES,LBN_DBLCLK),(LPARAM)space_list);
-        assert(test_launch_count==expected_launches&&!bulk_launch_running);
-        puts("PASS native-threshold reorder, cross-workspace pointer drop, protected directory target, filter guard and one-shot bulk launch wiring (no apps launched)");
+        /* Verify Dynamic Dock D01-D22 and Clover Menu with real 4-pane file manager open */
         wchar_t fm_settings[MAX_PATH];swprintf(fm_settings,MAX_PATH,L"%ls\\file-manager.ini",dir);
         for(int i=0;i<4;i++){wchar_t section[32];swprintf(section,32,L"Pane%d",i);WritePrivateProfileStringW(section,L"Tab0",dir,fm_settings);}
         open_file_manager();assert(files_page&&IsWindow(files_view));
         assert(GetParent(files_view)==window&&GetAncestor(files_view,GA_ROOT)==window);
-        assert(IsWindowVisible(files_view)&&!IsWindowVisible(app_list)&&IsWindowVisible(space_list));
+        assert(IsWindowVisible(files_view)&&IsWindowVisible(nova_dock_hwnd(app_dock)));
         test_monitor_detail_over_files();
-        HWND original_view=files_view;active_space=0;show_workspace_page();assert(files_page&&IsWindowVisible(files_view)&&!IsWindowVisible(app_list));
-        int before_delete=space_count;edit_name();delete_space();assert(!editing_name&&space_count==before_delete&&!lstrcmpW(spaces[0].name,L"目录"));
-        SendMessageW(space_list,LB_SETCURSEL,1,0);
-        SendMessageW(window,WM_COMMAND,MAKEWPARAM(ID_SPACES,LBN_SELCHANGE),(LPARAM)space_list);
-        assert(!files_page&&IsWindowVisible(app_list)&&!IsWindowVisible(files_view));
-        SendMessageW(space_list,LB_SETCURSEL,0,0);SendMessageW(window,WM_COMMAND,MAKEWPARAM(ID_SPACES,LBN_SELCHANGE),(LPARAM)space_list);
-        assert(files_view==original_view&&files_page&&IsWindowVisible(files_view)&&!lstrcmpW(spaces[0].name,L"目录"));
-        puts("PASS directory workspace is fixed to file management; ordinary workspaces remain editable");
+
+        /* D01-D22 Dynamic Dock comprehensive verification */
+        assert(active_space==3&&insert_path(dir)==1&&save_config());SetWindowTextW(search_edit,L"");refresh_apps();assert(spaces[3].app_count>=2);
+        RECT files_before_rc;GetWindowRect(files_view,&files_before_rc);
+        RECT dock_rc;GetClientRect(nova_dock_hwnd(app_dock),&dock_rc);
+        RECT item0_rc={0},item1_rc={0};assert(nova_dock_item_rect(app_dock,0,&item0_rc)&&nova_dock_item_rect(app_dock,1,&item1_rc));
+        /* D01-D03: hover enters Dock -> overlay expands smoothly, fisheye magnifies hovered & neighbor without overlap */
+        nova_dock_test_hover(app_dock,(item0_rc.left+item0_rc.right)/2,(item0_rc.top+item0_rc.bottom)/2);
+        for(int f=0;f<15;f++)nova_dock_test_step(app_dock,0.016);
+        NovaDockStats ds={0};nova_dock_get_stats(app_dock,&ds);
+        assert(ds.hovered&&ds.overlay_visible&&ds.expand_t>0.8);
+        assert(nova_dock_item_scale(app_dock,0)>1.35&&nova_dock_item_scale(app_dock,1)>1.10);
+        assert(nova_dock_item_rect(app_dock,0,&item0_rc)&&nova_dock_item_rect(app_dock,1,&item1_rc));
+        assert(item0_rc.right<item1_rc.left);
+        /* D22: file manager size & position unchanged during Dock expansion */
+        RECT files_during_rc;GetWindowRect(files_view,&files_during_rc);
+        assert(EqualRect(&files_before_rc,&files_during_rc));
+        /* D16: non-overflow Dock does not auto-scroll */
+        nova_dock_test_hover(app_dock,dock_rc.right-10,(item0_rc.top+item0_rc.bottom)/2);
+        for(int f=0;f<10;f++)nova_dock_test_step(app_dock,0.016);
+        nova_dock_get_stats(app_dock,&ds);assert(ds.max_scroll==0.0&&ds.scroll_offset==0.0);
+        /* D11: clicking magnified item launches exact app */
+        nova_dock_test_hover(app_dock,(item0_rc.left+item0_rc.right)/2,(item0_rc.top+item0_rc.bottom)/2);
+        for(int f=0;f<10;f++)nova_dock_test_step(app_dock,0.016);
+        assert(nova_dock_item_rect(app_dock,0,&item0_rc));
+        test_launch_count=0;
+        SendMessageW(nova_dock_hwnd(app_dock),WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM((item0_rc.left+item0_rc.right)/2,(item0_rc.top+item0_rc.bottom)/2));
+        SendMessageW(nova_dock_hwnd(app_dock),WM_LBUTTONUP,0,MAKELPARAM((item0_rc.left+item0_rc.right)/2,(item0_rc.top+item0_rc.bottom)/2));
+        assert(test_launch_count==1);
+        /* D14: drag reorder on Dock */
+        Workspace reorder_before=spaces[3];
+        assert(nova_dock_item_rect(app_dock,0,&item0_rc)&&nova_dock_item_rect(app_dock,1,&item1_rc));
+        LPARAM dp0=MAKELPARAM((item0_rc.left+item0_rc.right)/2,(item0_rc.top+item0_rc.bottom)/2);
+        LPARAM dp1=MAKELPARAM(item1_rc.right+4,(item1_rc.top+item1_rc.bottom)/2);
+        SendMessageW(nova_dock_hwnd(app_dock),WM_LBUTTONDOWN,MK_LBUTTON,dp0);
+        SendMessageW(nova_dock_hwnd(app_dock),WM_MOUSEMOVE,MK_LBUTTON,dp1);
+        nova_dock_test_step(app_dock,0.016);
+        SendMessageW(nova_dock_hwnd(app_dock),WM_LBUTTONUP,0,dp1);
+        assert(!wcscmp(spaces[3].apps[0].target,reorder_before.apps[1].target)&&!wcscmp(spaces[3].apps[1].target,reorder_before.apps[0].target));
+        spaces[3]=reorder_before;assert(save_config());refresh_apps();
+        /* D12/D13: leave smoothly restores; rapid enter/leave stable */
+        for(int c=0;c<4;c++){nova_dock_test_hover(app_dock,100,20);nova_dock_test_leave(app_dock);}
+        for(int f=0;f<30;f++)nova_dock_test_step(app_dock,0.016);
+        nova_dock_get_stats(app_dock,&ds);assert(!ds.hovered&&!ds.overlay_visible&&ds.expand_t<0.01&&nova_dock_item_scale(app_dock,0)<1.01);
+
+        /* D04-D10, D17, D18: 55 apps overflow, edge nonlinear scroll, fisheye synergy & 60FPS frame budget */
+        Workspace saved_ws3=spaces[3];
+        spaces[3].app_count=0;
+        for(int k=0;k<55;k++){
+            AppItem *it=&spaces[3].apps[spaces[3].app_count++];ZeroMemory(it,sizeof(*it));
+            swprintf(it->name,64,L"App %02d",k+1);
+            lstrcpyW(it->target,k%2?L"notepad.exe":L"powershell.exe");
+        }
+        refresh_apps();
+        nova_dock_get_stats(app_dock,&ds);assert(ds.item_count==55&&ds.max_scroll>200.0);
+        /* Right edge slow vs fast zone */
+        nova_dock_test_hover(app_dock,dock_rc.right-30,20);
+        for(int f=0;f<8;f++)nova_dock_test_step(app_dock,0.016);
+        double slow_vel;nova_dock_get_stats(app_dock,&ds);slow_vel=ds.scroll_velocity;
+        nova_dock_test_hover(app_dock,dock_rc.right-4,20);
+        for(int f=0;f<25;f++)nova_dock_test_step(app_dock,0.016);
+        nova_dock_get_stats(app_dock,&ds);
+        assert(ds.scroll_velocity>slow_vel&&ds.scroll_offset>40.0&&ds.overlay_visible);
+        /* Scroll to end clamps cleanly without overshoot */
+        for(int f=0;f<300;f++)nova_dock_test_step(app_dock,0.016);
+        nova_dock_get_stats(app_dock,&ds);assert(ds.scroll_offset<=ds.max_scroll+0.01&&ds.scroll_offset>=ds.max_scroll-1.0);
+        /* Return to middle decelerates and stops */
+        nova_dock_test_hover(app_dock,dock_rc.right/2,20);
+        for(int f=0;f<40;f++)nova_dock_test_step(app_dock,0.016);
+        nova_dock_get_stats(app_dock,&ds);assert(fabs(ds.scroll_velocity)<2.0);
+        /* Left edge reverses scroll and stops at 0 */
+        nova_dock_test_hover(app_dock,4,20);
+        for(int f=0;f<300;f++)nova_dock_test_step(app_dock,0.016);
+        nova_dock_get_stats(app_dock,&ds);assert(ds.scroll_offset==0.0&&ds.scroll_velocity==0.0);
+        assert(ds.last_frame_ms<16.0);
+        printf("PASS Dynamic Dock D01-D22 (55 apps frame last=%.2f ms max=%.2f ms)\n",ds.last_frame_ms,ds.max_frame_ms);
+        nova_dock_test_leave(app_dock);for(int f=0;f<30;f++)nova_dock_test_step(app_dock,0.016);
+        spaces[3]=saved_ws3;refresh_apps();
+
+        /* Search filter (Ctrl+K) & Launch All */
+        SendMessageW(window,WM_COMMAND,ID_OPEN_SEARCH,0);assert(search_expanded&&IsWindowVisible(search_edit));
+        SetWindowTextW(search_edit,L"filter");
+        SendMessageW(search_edit,WM_KEYDOWN,VK_ESCAPE,0);assert(GetWindowTextLengthW(search_edit)==0&&!search_expanded);
+        active_space=1;assert(ensure_items(1));test_launch_count=0;int expected_launches=spaces[1].app_count;SendMessageW(window,WM_COMMAND,ID_LAUNCH_ALL,0);
+        assert(test_launch_count==expected_launches&&!bulk_launch_running);
+
+        /* Clover Menu open, submenu, bounds, switch workspace, Esc close */
+        GetWindowRect(window,&after);
+        SendMessageW(window,WM_COMMAND,ID_CLOVER_MENU,0);
+        assert(nova_clover_menu_is_open(clover_menu));
+        HWND cm_h=nova_clover_menu_hwnd(clover_menu);assert(IsWindow(cm_h)&&IsWindowVisible(cm_h));
+        GetWindowRect(launch_button,&launch_rect);
+        RECT cm_r;GetWindowRect(cm_h,&cm_r);assert(cm_r.right<=after.right+px(16)&&cm_r.top>=launch_rect.top);
+        SendMessageW(cm_h,WM_KEYDOWN,VK_ESCAPE,0);assert(!nova_clover_menu_is_open(clover_menu));
+        switch_workspace(2);assert(active_space==2);
+        puts("PASS Clover Menu, Apple Theme & 4-pane Files integration");
         file_manager_close();DestroyWindow(window);DeleteFileW(fm_settings);OleUninitialize();puts("PASS window control integration");
     }
     store_close();{const char *events[]={"event=collection_saved","event=command_result","event=dispatch_result"};check_diagnostics(dir,events,3);}

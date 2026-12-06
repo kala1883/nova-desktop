@@ -11,7 +11,9 @@ void hold_drag_cancel(HoldDrag *d){
     SetCursor(LoadCursorW(NULL,IDC_ARROW));
 }
 static int item_at(HWND list,POINT p,int *row_out){LVHITTESTINFO hit={0};hit.pt=p;int row=ListView_HitTest(list,&hit);if(row<0)return -1;LVITEMW i={0};i.mask=LVIF_PARAM;i.iItem=row;if(!SendMessageW(list,LVM_GETITEMW,0,(LPARAM)&i))return -1;if(row_out)*row_out=row;return (int)i.lParam;}
-static int workspace_at(HWND spaces,POINT screen){
+static int workspace_at(HoldDrag *d,POINT screen){
+    if(d->workspace_hit)return d->workspace_hit(screen,d->context);
+    HWND spaces=d->spaces;
     RECT bounds;GetWindowRect(spaces,&bounds);if(!PtInRect(&bounds,screen))return -1;
     POINT point=screen;ScreenToClient(spaces,&point);DWORD hit=(DWORD)SendMessageW(spaces,LB_ITEMFROMPOINT,0,MAKELPARAM(point.x,point.y));RECT item;
     if(HIWORD(hit)||SendMessageW(spaces,LB_GETITEMRECT,LOWORD(hit),(LPARAM)&item)==LB_ERR||!PtInRect(&item,point))return -1;
@@ -46,7 +48,7 @@ BOOL hold_drag_message(HoldDrag *d,UINT msg,WPARAM wp,LPARAM lp){
         POINT point={GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
         if(!d->dragging){int threshold_x=GetSystemMetrics(SM_CXDRAG),threshold_y=GetSystemMetrics(SM_CYDRAG);if(threshold_x<1)threshold_x=1;if(threshold_y<1)threshold_y=1;if(abs(point.x-d->down.x)<threshold_x&&abs(point.y-d->down.y)<threshold_y)return TRUE;begin_drag(d);}
         {
-            POINT screen=point;ClientToScreen(d->list,&screen);int hover=workspace_at(d->spaces,screen);
+            POINT screen=point;ClientToScreen(d->list,&screen);int hover=workspace_at(d,screen);
             update_workspace_hover(d,hover);ListView_SetItemState(d->list,-1,0,LVIS_DROPHILITED);
             RECT list_bounds;GetWindowRect(d->list,&list_bounds);BOOL over_list=PtInRect(&list_bounds,screen);
             if(hover<0&&over_list){LVHITTESTINFO hit={0};hit.pt=point;int row=ListView_HitTest(d->list,&hit);if(row>=0)ListView_SetItemState(d->list,row,LVIS_DROPHILITED,LVIS_DROPHILITED);}
@@ -56,7 +58,7 @@ BOOL hold_drag_message(HoldDrag *d,UINT msg,WPARAM wp,LPARAM lp){
     if(msg==WM_LBUTTONUP&&d->armed){
         d->left_down=0;BOOL dragging=d->dragging;int source=d->source,dest=-1,index=-1;BOOL valid=FALSE;
         POINT screen={GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};ClientToScreen(d->list,&screen);
-        RECT r;dest=workspace_at(d->spaces,screen);
+        RECT r;dest=workspace_at(d,screen);
         if(dest>=0)valid=TRUE;
         else{GetWindowRect(d->list,&r);if(PtInRect(&r,screen)){POINT p=screen;ScreenToClient(d->list,&p);index=item_at(d->list,p,NULL);valid=TRUE;}}
         hold_drag_cancel(d);if(dragging&&valid)d->drop(source,dest,index,d->context);return dragging;
