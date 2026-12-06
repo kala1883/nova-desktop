@@ -11,6 +11,7 @@
 #include "../../third_party/libvterm/include/vterm.h"
 #include "../i18n.h"
 #include "../theme.h"
+#include "popup_menu.h"
 
 #define TERMINAL_CLASS L"NovaSshTerminal"
 #define HISTORY_LINES 1000
@@ -159,7 +160,18 @@ static LRESULT CALLBACK terminal_proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
     case WM_MOUSEMOVE:if(t->selecting){t->selection_end=selection_position(t,lp);t->selection=TRUE;InvalidateRect(h,NULL,FALSE);}return 0;
     case WM_LBUTTONUP:if(t->selecting){t->selecting=FALSE;ReleaseCapture();}return 0;
     case WM_CAPTURECHANGED:t->selecting=FALSE;return 0;
-    case WM_CONTEXTMENU:{HMENU menu=CreatePopupMenu();AppendMenuW(menu,MF_STRING,1,nova_text(L"复制 (Ctrl+Shift+C)",L"Copy (Ctrl+Shift+C)"));AppendMenuW(menu,MF_STRING|(t->input_enabled?0:MF_GRAYED),2,nova_text(L"粘贴 (Ctrl+Shift+V)",L"Paste (Ctrl+Shift+V)"));POINT point={GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};if(point.x==-1&&point.y==-1){point=(POINT){4,4};ClientToScreen(h,&point);}int id=(int)TrackPopupMenu(menu,TPM_RETURNCMD,point.x,point.y,0,h,NULL);DestroyMenu(menu);if(id==1)terminal_copy(t);if(id==2)terminal_paste(t);return 0;}
+    case WM_CONTEXTMENU:{
+        NovaPopupItem items[]={
+            {NOVA_POPUP_ITEM,1,nova_text(L"复制",L"Copy"),L"Ctrl+Shift+C",FALSE,FALSE,NULL,0},
+            {NOVA_POPUP_ITEM,2,nova_text(L"粘贴",L"Paste"),L"Ctrl+Shift+V",FALSE,!t->input_enabled,NULL,0}
+        };
+        POINT point={GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
+        if(point.x==-1&&point.y==-1){point=(POINT){4,4};ClientToScreen(h,&point);}
+        int id=(int)nova_popup_menu_track_point(h,point,NOVA_POPUP_ALIGN_LEFT,items,2);
+        if(id==1)terminal_copy(t);
+        if(id==2)terminal_paste(t);
+        return 0;
+    }
     case WM_MOUSEWHEEL:if(!t->alternate){t->selection=FALSE;t->offset=max(0,min(t->count,t->offset+GET_WHEEL_DELTA_WPARAM(wp)/WHEEL_DELTA*3));terminal_scrollbar(t);terminal_caret(t);InvalidateRect(h,NULL,FALSE);}return 0;
     case WM_VSCROLL:{SCROLLINFO info={0};info.cbSize=sizeof(info);info.fMask=SIF_TRACKPOS;GetScrollInfo(h,SB_VERT,&info);int offset=t->offset;switch(LOWORD(wp)){case SB_LINEUP:offset++;break;case SB_LINEDOWN:offset--;break;case SB_PAGEUP:offset+=t->rows;break;case SB_PAGEDOWN:offset-=t->rows;break;case SB_THUMBTRACK:offset=t->count-info.nTrackPos;break;case SB_TOP:offset=t->count;break;case SB_BOTTOM:offset=0;break;}t->offset=max(0,min(t->count,offset));terminal_scrollbar(t);terminal_caret(t);InvalidateRect(h,NULL,FALSE);return 0;}
     case WM_PAINT:{PAINTSTRUCT paint;HDC dc=BeginPaint(h,&paint);terminal_paint(t,dc);EndPaint(h,&paint);return 0;}
@@ -205,5 +217,10 @@ void terminal_view_appearance_changed(HWND window){
         if(next_bold)DeleteObject(next_bold);
     }
     ReleaseDC(window,dc);
+    HBRUSH next_bg=CreateSolidBrush(nova_theme_terminal_bg());
+    if(next_bg){if(t->background)DeleteObject(t->background);t->background=next_bg;}
+    COLORREF term_fg=nova_theme_terminal_fg(),term_bg=nova_theme_terminal_bg();
+    VTermColor fg,bg;vterm_color_rgb(&fg,GetRValue(term_fg),GetGValue(term_fg),GetBValue(term_fg));vterm_color_rgb(&bg,GetRValue(term_bg),GetGValue(term_bg),GetBValue(term_bg));
+    vterm_screen_set_default_colors(t->screen,&fg,&bg);
     terminal_measure(t);terminal_caret(t);InvalidateRect(window,NULL,FALSE);
 }

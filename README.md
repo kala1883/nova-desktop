@@ -34,26 +34,32 @@ required.
   choose another saved command from its drop-down menu, or manage up to 16
   named presets. The active pane's filesystem folder is always the working
   directory.
-- **Workspace launcher** — organize up to 8 workspaces with 20 items each;
-  reorder or move items with press-and-hold drag, search the current workspace,
-  launch every item once, or collapse the workspace sidebar into a compact rail.
+- **Dynamic Floating App Dock** — organize up to 8 workspaces with up to 64 items each in a
+  compact top Dock with downward floating expansion, continuous Gaussian fisheye magnification,
+  non-linear edge-triggered horizontal auto-scrolling, mouse wheel/keyboard browsing,
+  hold-drag reordering, `Ctrl+K` quick search, and an icon-only Launch All button.
+- **Clover Function Menu & Title-Bar Monitor** — switch workspaces, manage workspaces, add
+  apps/folders, pick file-pane layouts/views/favorites, or open Tools/Servers from a single
+  top-right Clover button; CPU, RAM, GPU, disk, and network status live cleanly in the right
+  window title bar with an anti-aliased hover detail popup (including CPU topology and per-core
+  load when supported).
 - **Saved batch tasks** — up to 16 named tasks, each with up to 24 subtasks with
   individually editable working folders and commands, and sequential or parallel execution. Launch a selected
   task from **Settings → Batch tasks**.
 - **Local runtime data and shared snapshots** — daily tasks, folders and preferences
-  are saved in Git-ignored JSON. `config/nova.json` is an explicit shared snapshot;
-  normal use never modifies it.
+  are saved in Git-ignored JSON (`--isolated-dir <path>` overrides the local directory for
+  clean testing). `config/nova.json` is an explicit shared snapshot; normal use never modifies it.
 - **Window modes** — normal, always on top, and desktop-fence mode, plus tray
   behavior and optional startup with Windows.
 - **Simplified Chinese and English UI** — switch instantly from
   **Settings → Language**. The preference is restored on the next launch.
-- **Themes, fonts, and readability** — switch between Dark (Night) and an
-  eye-friendly warm Light theme in **Settings → Theme**, or configure UI font,
-  UI font size (`12–22 px`), medium font weight, SSH terminal font/size
-  (`10–24 px`), workspace icon size (`24–96 px`), and Files folder/icon size
-  (`16–128 px`) with live preview in **Settings → Fonts & appearance…**. Hold
-  `Ctrl` and scroll the mouse wheel in Workspaces, Files, or an SSH terminal to
-  resize icons or terminal text on the fly.
+- **Themes, Design Tokens, and Dock settings** — choose **Apple Style** (Light, Dark, or Follow
+  Windows) alongside the classic **Obsidian (Dark)** and **Kyoto Paper (Light)** themes in
+  **Settings → Theme**, or configure accent color, UI density, frosted glass/animation effects,
+  UI/terminal fonts, icon sizes (`24–96 px` Dock / `16–128 px` Files), fisheye max scale,
+  edge-scroll zone/speed, and icon name display mode with live preview in
+  **Settings → Appearance & Dock settings…**. Hold `Ctrl` and scroll the mouse wheel in the Dock,
+  Files, or an SSH terminal to resize on the fly.
 
 ## Requirements
 

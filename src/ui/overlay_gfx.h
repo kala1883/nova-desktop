@@ -162,6 +162,108 @@ static inline void nova_argb_round_rect(uint32_t *bits, int bw, int bh, RECT rc,
     }
 }
 
+static inline void nova_argb_glass_capsule(uint32_t *bits, int bw, int bh, RECT rc, float radius,
+                                           COLORREF top_rgb, COLORREF bot_rgb, BYTE fill_a,
+                                           COLORREF border_rgb, BYTE border_a,
+                                           COLORREF highlight_rgb, BYTE highlight_a) {
+    if (!bits || bw <= 0 || bh <= 0) return;
+    int x0 = rc.left < 0 ? 0 : rc.left;
+    int y0 = rc.top < 0 ? 0 : rc.top;
+    int x1 = rc.right > bw ? bw : rc.right;
+    int y1 = rc.bottom > bh ? bh : rc.bottom;
+    float rw = (float)(rc.right - rc.left);
+    float rh = (float)(rc.bottom - rc.top);
+    if (rw <= 0.0f || rh <= 0.0f || x0 >= x1 || y0 >= y1) return;
+    float max_r = (rw < rh ? rw : rh) * 0.5f;
+    if (radius > max_r) radius = max_r;
+    if (radius < 0.5f) radius = 0.5f;
+    float cx = rc.left + rw * 0.5f;
+    float cy = rc.top + rh * 0.5f;
+    float hx = rw * 0.5f;
+    float hy = rh * 0.5f;
+    float tr = GetRValue(top_rgb), tg = GetGValue(top_rgb), tb = GetBValue(top_rgb);
+    float br_f = GetRValue(bot_rgb), bg_f = GetGValue(bot_rgb), bb_f = GetBValue(bot_rgb);
+    BYTE er = GetRValue(border_rgb), eg = GetGValue(border_rgb), eb = GetBValue(border_rgb);
+    BYTE hr = GetRValue(highlight_rgb), hg = GetGValue(highlight_rgb), hb = GetBValue(highlight_rgb);
+
+    for (int y = y0; y < y1; y++) {
+        uint32_t *row = bits + y * bw;
+        float py = (float)y + 0.5f;
+        float gy = (py - (float)rc.top) / rh;
+        if (gy < 0.0f) gy = 0.0f;
+        if (gy > 1.0f) gy = 1.0f;
+        float fr = tr + (br_f - tr) * gy;
+        float fg = tg + (bg_f - tg) * gy;
+        float fb = tb + (bb_f - tb) * gy;
+        BOOL in_top_rim = (py < (float)rc.top + radius + 3.0f);
+        for (int x = x0; x < x1; x++) {
+            float px = (float)x + 0.5f;
+            float d = nova_sdf_round_rect(px, py, cx, cy, hx, hy, radius);
+            if (d > 0.75f) continue;
+            float outer_cov = 0.5f - d;
+            if (outer_cov > 1.0f) outer_cov = 1.0f;
+            if (outer_cov <= 0.0f) continue;
+            if (border_a == 0 || d < -1.25f) {
+                BYTE a = (BYTE)(fill_a * outer_cov + 0.5f);
+                if (a) {
+                    uint32_t pm = ((uint32_t)a << 24) |
+                                  (((uint32_t)(fr * a / 255.0f)) << 16) |
+                                  (((uint32_t)(fg * a / 255.0f)) << 8) |
+                                  ((uint32_t)(fb * a / 255.0f));
+                    row[x] = nova_blend_premul(row[x], pm);
+                }
+                if (highlight_a > 0 && in_top_rim && d > -2.25f && d <= -1.0f) {
+                    float rim_t = 1.0f - fabsf(d + 1.6f) / 0.65f;
+                    if (rim_t > 0.0f) {
+                        BYTE ha = (BYTE)(highlight_a * rim_t * outer_cov + 0.5f);
+                        if (ha) {
+                            uint32_t hpm = nova_argb_premul(ha, RGB(hr, hg, hb));
+                            row[x] = nova_blend_premul(row[x], hpm);
+                        }
+                    }
+                }
+            } else {
+                float border_t = d + 1.0f;
+                if (border_t < 0.0f) border_t = 0.0f;
+                if (border_t > 1.0f) border_t = 1.0f;
+                float fill_w = (1.0f - border_t) * outer_cov;
+                float border_w = border_t * outer_cov;
+                float fa = (float)fill_a * fill_w;
+                float ba = (float)border_a * border_w;
+                float ta = fa + ba;
+                if (ta > 0.5f) {
+                    BYTE a = (BYTE)(ta > 255.0f ? 255.0f : ta + 0.5f);
+                    BYTE rr = (BYTE)((fr * fa + er * ba) / 255.0f + 0.5f);
+                    BYTE gg = (BYTE)((fg * fa + eg * ba) / 255.0f + 0.5f);
+                    BYTE bbc = (BYTE)((fb * fa + eb * ba) / 255.0f + 0.5f);
+                    uint32_t pm = ((uint32_t)a << 24) | ((uint32_t)rr << 16) | ((uint32_t)gg << 8) | bbc;
+                    row[x] = nova_blend_premul(row[x], pm);
+                }
+            }
+        }
+    }
+}
+
+static inline void nova_draw_vgradient_gdi(HDC dc, RECT rc, COLORREF top_rgb, COLORREF bot_rgb) {
+    int h = rc.bottom - rc.top;
+    if (!dc || h <= 0 || rc.right <= rc.left) return;
+    if (top_rgb == bot_rgb || h == 1) {
+        HBRUSH br = CreateSolidBrush(top_rgb);
+        if (br) { FillRect(dc, &rc, br); DeleteObject(br); }
+        return;
+    }
+    int tr = GetRValue(top_rgb), tg = GetGValue(top_rgb), tb = GetBValue(top_rgb);
+    int br = GetRValue(bot_rgb), bg = GetGValue(bot_rgb), bb = GetBValue(bot_rgb);
+    for (int y = 0; y < h; y++) {
+        int r = tr + (br - tr) * y / (h - 1);
+        int g = tg + (bg - tg) * y / (h - 1);
+        int b = tb + (bb - tb) * y / (h - 1);
+        RECT strip = { rc.left, rc.top + y, rc.right, rc.top + y + 1 };
+        HBRUSH sb = CreateSolidBrush(RGB(r, g, b));
+        if (sb) { FillRect(dc, &strip, sb); DeleteObject(sb); }
+    }
+}
+
 static inline void nova_argb_shadow(uint32_t *bits, int bw, int bh, RECT card, float radius, int spread, BYTE max_alpha) {
     if (!bits || spread <= 0 || max_alpha == 0) return;
     for (int s = spread; s >= 1; s -= 2) {
@@ -200,6 +302,10 @@ static inline void nova_argb_circle(uint32_t *bits, int bw, int bh, float cx, fl
         }
     }
 }
+
+static inline void nova_blit_icon_scaled(uint32_t *dst, int dw, int dh, RECT clip,
+                                         const uint32_t *src, int sw, int sh,
+                                         int dx, int dy, int tw, int th, BYTE global_alpha);
 
 /* Convert an HICON into a premultiplied 32-bit BGRA pixel buffer of size out_sz x out_sz. */
 static inline uint32_t *nova_icon_to_argb(HICON icon, int out_sz) {
@@ -251,6 +357,37 @@ static inline uint32_t *nova_icon_to_argb(HICON icon, int out_sz) {
             tmp.bits[i] = (a << 24) | (r << 16) | (g << 8) | b;
         }
     }
+    /* Legacy Win32 icons extracted via larger image lists may occupy only a top-left quadrant. */
+    int min_x = out_sz, min_y = out_sz, max_x = -1, max_y = -1;
+    for (int y = 0; y < out_sz; y++) {
+        const uint32_t *row = tmp.bits + y * out_sz;
+        for (int x = 0; x < out_sz; x++) {
+            if ((row[x] >> 24) > 12) {
+                if (x < min_x) min_x = x;
+                if (x > max_x) max_x = x;
+                if (y < min_y) min_y = y;
+                if (y > max_y) max_y = y;
+            }
+        }
+    }
+    if (max_x >= min_x && min_x < out_sz / 4 && min_y < out_sz / 4 &&
+        max_x < out_sz * 72 / 100 && max_y < out_sz * 72 / 100) {
+        int src_side = max(16, max(max_x + 1, max_y + 1));
+        if (src_side < out_sz) {
+            uint32_t *cropped = (uint32_t *)malloc((size_t)src_side * (size_t)src_side * sizeof(uint32_t));
+            if (cropped) {
+                for (int y = 0; y < src_side; y++) {
+                    memcpy(cropped + y * src_side, tmp.bits + y * out_sz, (size_t)src_side * sizeof(uint32_t));
+                }
+                RECT full_clip = { 0, 0, out_sz, out_sz };
+                nova_blit_icon_scaled(pixels, out_sz, out_sz, full_clip, cropped, src_side, src_side, 0, 0, out_sz, out_sz, 255);
+                free(cropped);
+                nova_surface_free(&tmp);
+                return pixels;
+            }
+        }
+    }
+
     memcpy(pixels, tmp.bits, (size_t)total * sizeof(uint32_t));
     nova_surface_free(&tmp);
     return pixels;
@@ -393,6 +530,285 @@ static inline void nova_argb_draw_text_ex(NovaSurface *dst, NovaSurface *scratch
 
 static inline void nova_argb_draw_text(NovaSurface *dst, const wchar_t *str, RECT rc, HFONT font, COLORREF color, UINT flags, BYTE alpha) {
     nova_argb_draw_text_ex(dst, NULL, str, rc, font, color, flags, alpha);
+}
+
+/* Anti-aliased rounded-cap line segment (radius = half stroke thickness). */
+static inline void nova_argb_line_aa(uint32_t *bits, int bw, int bh,
+                                     float x0, float y0, float x1, float y1,
+                                     float radius, COLORREF rgb, BYTE alpha) {
+    if (!bits || bw <= 0 || bh <= 0 || alpha == 0 || radius <= 0.0f) return;
+    float pad = radius + 1.5f;
+    int ix0 = (int)floorf((x0 < x1 ? x0 : x1) - pad);
+    int iy0 = (int)floorf((y0 < y1 ? y0 : y1) - pad);
+    int ix1 = (int)ceilf((x0 > x1 ? x0 : x1) + pad);
+    int iy1 = (int)ceilf((y0 > y1 ? y0 : y1) + pad);
+    if (ix0 < 0) ix0 = 0;
+    if (iy0 < 0) iy0 = 0;
+    if (ix1 > bw) ix1 = bw;
+    if (iy1 > bh) iy1 = bh;
+    float vx = x1 - x0, vy = y1 - y0;
+    float len2 = vx * vx + vy * vy;
+    BYTE cr = GetRValue(rgb), cg = GetGValue(rgb), cb = GetBValue(rgb);
+    for (int y = iy0; y < iy1; y++) {
+        uint32_t *row = bits + y * bw;
+        float py = (float)y + 0.5f;
+        for (int x = ix0; x < ix1; x++) {
+            float px = (float)x + 0.5f;
+            float t = len2 > 1e-6f ? ((px - x0) * vx + (py - y0) * vy) / len2 : 0.0f;
+            if (t < 0.0f) t = 0.0f;
+            else if (t > 1.0f) t = 1.0f;
+            float dx = px - (x0 + vx * t);
+            float dy = py - (y0 + vy * t);
+            float d = sqrtf(dx * dx + dy * dy) - radius;
+            if (d > 0.75f) continue;
+            float cov = 0.5f - d;
+            if (cov > 1.0f) cov = 1.0f;
+            if (cov <= 0.0f) continue;
+            BYTE a = (BYTE)(alpha * cov + 0.5f);
+            if (a) {
+                uint32_t pm = ((uint32_t)a << 24) | (((uint32_t)cr * a / 255) << 16) | (((uint32_t)cg * a / 255) << 8) | ((uint32_t)cb * a / 255);
+                row[x] = nova_blend_premul(row[x], pm);
+            }
+        }
+    }
+}
+
+/* Anti-aliased circle stroke (ring). */
+static inline void nova_argb_ring_aa(uint32_t *bits, int bw, int bh,
+                                     float cx, float cy, float r, float half_thick,
+                                     COLORREF rgb, BYTE alpha) {
+    if (!bits || bw <= 0 || bh <= 0 || alpha == 0 || r <= 0.0f) return;
+    float pad = r + half_thick + 1.5f;
+    int ix0 = (int)floorf(cx - pad), iy0 = (int)floorf(cy - pad);
+    int ix1 = (int)ceilf(cx + pad), iy1 = (int)ceilf(cy + pad);
+    if (ix0 < 0) ix0 = 0;
+    if (iy0 < 0) iy0 = 0;
+    if (ix1 > bw) ix1 = bw;
+    if (iy1 > bh) iy1 = bh;
+    BYTE cr = GetRValue(rgb), cg = GetGValue(rgb), cb = GetBValue(rgb);
+    for (int y = iy0; y < iy1; y++) {
+        uint32_t *row = bits + y * bw;
+        float dy = (float)y + 0.5f - cy;
+        for (int x = ix0; x < ix1; x++) {
+            float dx = (float)x + 0.5f - cx;
+            float d = fabsf(sqrtf(dx * dx + dy * dy) - r) - half_thick;
+            if (d > 0.75f) continue;
+            float cov = 0.5f - d;
+            if (cov > 1.0f) cov = 1.0f;
+            if (cov <= 0.0f) continue;
+            BYTE a = (BYTE)(alpha * cov + 0.5f);
+            if (a) {
+                uint32_t pm = ((uint32_t)a << 24) | (((uint32_t)cr * a / 255) << 16) | (((uint32_t)cg * a / 255) << 8) | ((uint32_t)cb * a / 255);
+                row[x] = nova_blend_premul(row[x], pm);
+            }
+        }
+    }
+}
+
+/* Anti-aliased circular arc with rounded caps (angles in radians, 0 = +X, CCW/CW in screen coords). */
+static inline void nova_argb_arc_aa(uint32_t *bits, int bw, int bh,
+                                    float cx, float cy, float r, float half_thick,
+                                    float a0, float a1, COLORREF rgb, BYTE alpha) {
+    if (!bits || bw <= 0 || bh <= 0 || alpha == 0 || r <= 0.0f) return;
+    int segs = 20;
+    float da = (a1 - a0) / (float)segs;
+    for (int i = 0; i < segs; i++) {
+        float t0 = a0 + da * (float)i;
+        float t1 = t0 + da;
+        nova_argb_line_aa(bits, bw, bh,
+                          cx + cosf(t0) * r, cy + sinf(t0) * r,
+                          cx + cosf(t1) * r, cy + sinf(t1) * r,
+                          half_thick, rgb, alpha);
+    }
+}
+
+/* Anti-aliased filled triangle using exact signed distance. */
+static inline void nova_argb_triangle_aa(uint32_t *bits, int bw, int bh,
+                                         float x0, float y0, float x1, float y1, float x2, float y2,
+                                         COLORREF rgb, BYTE alpha) {
+    if (!bits || bw <= 0 || bh <= 0 || alpha == 0) return;
+    float minx = x0 < x1 ? (x0 < x2 ? x0 : x2) : (x1 < x2 ? x1 : x2);
+    float maxx = x0 > x1 ? (x0 > x2 ? x0 : x2) : (x1 > x2 ? x1 : x2);
+    float miny = y0 < y1 ? (y0 < y2 ? y0 : y2) : (y1 < y2 ? y1 : y2);
+    float maxy = y0 > y1 ? (y0 > y2 ? y0 : y2) : (y1 > y2 ? y1 : y2);
+    int ix0 = (int)floorf(minx - 1.5f), iy0 = (int)floorf(miny - 1.5f);
+    int ix1 = (int)ceilf(maxx + 1.5f), iy1 = (int)ceilf(maxy + 1.5f);
+    if (ix0 < 0) ix0 = 0;
+    if (iy0 < 0) iy0 = 0;
+    if (ix1 > bw) ix1 = bw;
+    if (iy1 > bh) iy1 = bh;
+    float ex[3] = { x1 - x0, x2 - x1, x0 - x2 };
+    float ey[3] = { y1 - y0, y2 - y1, y0 - y2 };
+    float vx[3] = { x0, x1, x2 };
+    float vy[3] = { y0, y1, y2 };
+    float area = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+    if (fabsf(area) < 1e-4f) return;
+    float sign = area > 0.0f ? 1.0f : -1.0f;
+    BYTE cr = GetRValue(rgb), cg = GetGValue(rgb), cb = GetBValue(rgb);
+    for (int y = iy0; y < iy1; y++) {
+        uint32_t *row = bits + y * bw;
+        float py = (float)y + 0.5f;
+        for (int x = ix0; x < ix1; x++) {
+            float px = (float)x + 0.5f;
+            float min_d2 = 1e30f;
+            BOOL inside = TRUE;
+            for (int e = 0; e < 3; e++) {
+                float wx = px - vx[e], wy = py - vy[e];
+                if ((ex[e] * wy - ey[e] * wx) * sign < 0.0f) inside = FALSE;
+                float el2 = ex[e] * ex[e] + ey[e] * ey[e];
+                float t = el2 > 1e-6f ? (wx * ex[e] + wy * ey[e]) / el2 : 0.0f;
+                if (t < 0.0f) t = 0.0f;
+                else if (t > 1.0f) t = 1.0f;
+                float dx = wx - ex[e] * t, dy = wy - ey[e] * t;
+                float d2 = dx * dx + dy * dy;
+                if (d2 < min_d2) min_d2 = d2;
+            }
+            float d = (inside ? -1.0f : 1.0f) * sqrtf(min_d2);
+            if (d > 0.75f) continue;
+            float cov = 0.5f - d;
+            if (cov > 1.0f) cov = 1.0f;
+            if (cov <= 0.0f) continue;
+            BYTE a = (BYTE)(alpha * cov + 0.5f);
+            if (a) {
+                uint32_t pm = ((uint32_t)a << 24) | (((uint32_t)cr * a / 255) << 16) | (((uint32_t)cg * a / 255) << 8) | ((uint32_t)cb * a / 255);
+                row[x] = nova_blend_premul(row[x], pm);
+            }
+        }
+    }
+}
+
+/* Soft elliptical ambient drop shadow beneath elevated Dock icons. */
+static inline void nova_argb_ellipse_shadow(uint32_t *bits, int bw, int bh, RECT clip,
+                                            float cx, float cy, float rx, float ry, BYTE max_alpha) {
+    if (!bits || max_alpha == 0 || rx <= 1.0f || ry <= 1.0f) return;
+    int x0 = (int)floorf(cx - rx), y0 = (int)floorf(cy - ry);
+    int x1 = (int)ceilf(cx + rx), y1 = (int)ceilf(cy + ry);
+    if (x0 < clip.left) x0 = clip.left;
+    if (y0 < clip.top) y0 = clip.top;
+    if (x1 > clip.right) x1 = clip.right;
+    if (y1 > clip.bottom) y1 = clip.bottom;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > bw) x1 = bw;
+    if (y1 > bh) y1 = bh;
+    float inv_rx = 1.0f / rx, inv_ry = 1.0f / ry;
+    for (int y = y0; y < y1; y++) {
+        uint32_t *row = bits + y * bw;
+        float ny = ((float)y + 0.5f - cy) * inv_ry;
+        float ny2 = ny * ny;
+        if (ny2 >= 1.0f) continue;
+        for (int x = x0; x < x1; x++) {
+            float nx = ((float)x + 0.5f - cx) * inv_rx;
+            float r2 = nx * nx + ny2;
+            if (r2 >= 1.0f) continue;
+            float w = 1.0f - r2;
+            BYTE a = (BYTE)(max_alpha * w * w + 0.5f);
+            if (a) row[x] = nova_blend_premul(row[x], ((uint32_t)a << 24));
+        }
+    }
+}
+
+/* Authentic macOS frosted-glass Dock tray with smooth gradient, all-around inner glass rim, and hairline border. */
+static inline void nova_argb_apple_tray(uint32_t *bits, int bw, int bh, RECT rc, float radius,
+                                        COLORREF top_rgb, COLORREF bot_rgb, BYTE fill_a,
+                                        COLORREF border_rgb, BYTE border_a,
+                                        COLORREF spec_rgb, BYTE top_spec_a, BYTE side_spec_a) {
+    if (!bits || bw <= 0 || bh <= 0) return;
+    int x0 = rc.left < 0 ? 0 : rc.left;
+    int y0 = rc.top < 0 ? 0 : rc.top;
+    int x1 = rc.right > bw ? bw : rc.right;
+    int y1 = rc.bottom > bh ? bh : rc.bottom;
+    float rw = (float)(rc.right - rc.left);
+    float rh = (float)(rc.bottom - rc.top);
+    if (rw <= 0.0f || rh <= 0.0f || x0 >= x1 || y0 >= y1) return;
+    float max_r = (rw < rh ? rw : rh) * 0.5f;
+    if (radius > max_r) radius = max_r;
+    if (radius < 0.5f) radius = 0.5f;
+    float cx = rc.left + rw * 0.5f, cy = rc.top + rh * 0.5f;
+    float hx = rw * 0.5f, hy = rh * 0.5f;
+    float tr = GetRValue(top_rgb), tg = GetGValue(top_rgb), tb = GetBValue(top_rgb);
+    float br_f = GetRValue(bot_rgb), bg_f = GetGValue(bot_rgb), bb_f = GetBValue(bot_rgb);
+    BYTE er = GetRValue(border_rgb), eg = GetGValue(border_rgb), eb = GetBValue(border_rgb);
+    BYTE sr = GetRValue(spec_rgb), sg = GetGValue(spec_rgb), sb = GetBValue(spec_rgb);
+
+    for (int y = y0; y < y1; y++) {
+        uint32_t *row = bits + y * bw;
+        float py = (float)y + 0.5f;
+        float gy = (py - (float)rc.top) / rh;
+        if (gy < 0.0f) gy = 0.0f;
+        if (gy > 1.0f) gy = 1.0f;
+        float fr = tr + (br_f - tr) * gy;
+        float fg = tg + (bg_f - tg) * gy;
+        float fb = tb + (bb_f - tb) * gy;
+        /* Top specular boost tapers gently down the glass rim */
+        float top_w = 1.0f - gy * 1.4f;
+        if (top_w < 0.0f) top_w = 0.0f;
+        float rim_alpha = (float)side_spec_a + ((float)top_spec_a - (float)side_spec_a) * top_w;
+        for (int x = x0; x < x1; x++) {
+            float px = (float)x + 0.5f;
+            float d = nova_sdf_round_rect(px, py, cx, cy, hx, hy, radius);
+            if (d > 0.75f) continue;
+            float outer_cov = 0.5f - d;
+            if (outer_cov > 1.0f) outer_cov = 1.0f;
+            if (outer_cov <= 0.0f) continue;
+            if (border_a == 0 || d < -1.15f) {
+                BYTE a = (BYTE)(fill_a * outer_cov + 0.5f);
+                if (a) {
+                    uint32_t pm = ((uint32_t)a << 24) |
+                                  (((uint32_t)(fr * a / 255.0f)) << 16) |
+                                  (((uint32_t)(fg * a / 255.0f)) << 8) |
+                                  ((uint32_t)(fb * a / 255.0f));
+                    row[x] = nova_blend_premul(row[x], pm);
+                }
+                if (rim_alpha > 0.5f && d > -2.35f && d <= -0.95f) {
+                    float rim_t = 1.0f - fabsf(d + 1.65f) / 0.72f;
+                    if (rim_t > 0.0f) {
+                        BYTE ha = (BYTE)(rim_alpha * rim_t * outer_cov + 0.5f);
+                        if (ha) row[x] = nova_blend_premul(row[x], nova_argb_premul(ha, RGB(sr, sg, sb)));
+                    }
+                }
+            } else {
+                float border_t = d + 1.0f;
+                if (border_t < 0.0f) border_t = 0.0f;
+                if (border_t > 1.0f) border_t = 1.0f;
+                float fill_w = (1.0f - border_t) * outer_cov;
+                float border_w = border_t * outer_cov;
+                float fa = (float)fill_a * fill_w;
+                float ba = (float)border_a * border_w;
+                float ta = fa + ba;
+                if (ta > 0.5f) {
+                    BYTE a = (BYTE)(ta > 255.0f ? 255.0f : ta + 0.5f);
+                    BYTE rr = (BYTE)((fr * fa + er * ba) / 255.0f + 0.5f);
+                    BYTE gg = (BYTE)((fg * fa + eg * ba) / 255.0f + 0.5f);
+                    BYTE bbc = (BYTE)((fb * fa + eb * ba) / 255.0f + 0.5f);
+                    uint32_t pm = ((uint32_t)a << 24) | ((uint32_t)rr << 16) | ((uint32_t)gg << 8) | bbc;
+                    row[x] = nova_blend_premul(row[x], pm);
+                }
+            }
+        }
+    }
+}
+
+/* Render a crisp anti-aliased rounded box (with optional vertical gradient and top specular sheen) onto a GDI HDC. */
+static inline void nova_gdi_aa_round_rect(HDC dc, RECT rect, float radius,
+                                          COLORREF parent_bg, COLORREF top_rgb, COLORREF bot_rgb,
+                                          COLORREF border_rgb, BOOL has_border,
+                                          COLORREF highlight_rgb, BYTE highlight_a) {
+    int w = rect.right - rect.left, h = rect.bottom - rect.top;
+    if (!dc || w <= 0 || h <= 0) return;
+    NovaSurface s = {0};
+    if (!nova_surface_ensure(&s, w, h)) return;
+    nova_argb_fill_rect(s.bits, w, h, (RECT){0, 0, w, h}, parent_bg, 255);
+    RECT local = { 0, 0, w, h };
+    if (top_rgb != bot_rgb || highlight_a > 0) {
+        nova_argb_glass_capsule(s.bits, w, h, local, radius, top_rgb, bot_rgb, 255,
+                                border_rgb, has_border ? 255 : 0, highlight_rgb, highlight_a);
+    } else {
+        nova_argb_round_rect(s.bits, w, h, local, radius, top_rgb, 255,
+                             border_rgb, has_border ? 255 : 0);
+    }
+    BitBlt(dc, rect.left, rect.top, w, h, s.dc, 0, 0, SRCCOPY);
+    nova_surface_free(&s);
 }
 
 #endif

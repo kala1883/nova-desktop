@@ -96,3 +96,13 @@ explains exit or connection failure, and reconnect never replays commands.
 按钮、状态与错误中英即时切换，用户设备/目录名称及未保存输入保持原文。
 
 可订阅目录中，发布设备可移除没有绑定和未完成版本交付的发布；服务端保留退役标识，防止旧设备复建。存在绑定或未完成版本交付时拒绝并说明原因，各设备文件始终保留。
+
+## Top-bar refactor, Dynamic Floating App Dock & Multi-Theme Apple Styling
+
+- **Four-tier vertical chrome**:
+  1. **Title bar (36 px)**: Left app icon + `NOVA Desktop` wordmark; center native caption drag region; right inline hardware telemetry (`CPU / RAM / GPU / Disk / Net`), Settings, Desktop Fence, Pin, and Minimize/Maximize/Close buttons.
+  2. **Dynamic App Action Bar**: Flexible centered/left **Dynamic App Dock** (`NovaDock`) + fixed right **icon-only Launch All button** (no text caption) + **Clover Function Menu button** (`▦`) housing workspaces (`开发`, `创作`, `专注`), Add File/Folder, `Ctrl+K` search overlay trigger, 12 Pane Layouts, File Views, Favorites, Servers, and More Tools.
+  3. **Embedded File Manager**: Preserves all 12 multi-pane `ExplorerBrowser` / SSH / SFTP / Terminal layouts, tabs, and shell semantics intact; suppresses the duplicate embedded top action strip when framed by NOVA's Clover menu (`file_manager_set_top_toolbar_visible(FALSE)`) and adapts pane corner radii, gaps, headers, and borders to `nova_tokens()`.
+  4. **Status bar**: Displays compact active workspace tag (`[workspace]`), active pane item/selection counts, and shortcut hints without duplicating Dock controls.
+- **Dynamic Dock physics**: Real Shell icons (`64 px` cached premultiplied ARGB with top-left legacy icon rescale), unified QPC physics (`16 ms` only while animating), downward `ULW_ALPHA` floating overlay covering without reflowing file panes, Gaussian fisheye with zero overlap displacement, edge-triggered quadratic auto-scroll (`48–80 px` zones, `350–600 px/s`), and running `.exe` indicator dots.
+- **Themes**: Retains Classic Dark/Light alongside optional Apple Light / Apple Dark / Follow System presets under **Settings → Theme** and **Settings → Appearance & Dock settings…**. Apple mode uses left-aligned macOS traffic-light window controls, a gradient titlebar with centered wordmark, a centered frosted-glass Dock capsule, Finder-style pane headers/tabs/pill address bars, and accent-highlighted Clover popovers; theme changes propagate `ImmersiveColorSet` + `WM_THEMECHANGED` + `AllowDarkModeForWindow` across all active `ExplorerBrowser` panes.

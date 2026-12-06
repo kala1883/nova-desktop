@@ -20,7 +20,7 @@
 #define DOCK_ANIM_TIMER 8101
 #define DOCK_HOLD_TIMER 8102
 #define DOCK_HOLD_MS 320
-#define DOCK_ICON_TEX_SZ 64
+#define DOCK_ICON_TEX_SZ 96
 #define IDI_NOVA_RES 101
 
 typedef struct DockSlot {
@@ -56,6 +56,7 @@ struct NovaDock {
     BOOL hovered;
     BOOL tracking_bar;
     BOOL tracking_overlay;
+    BOOL cursor_verified_inside;
     BOOL paused_for_menu;
     BOOL window_active;
     BOOL timer_running;
@@ -159,6 +160,44 @@ static void dock_recompute_scroll_bounds(NovaDock *d) {
     d->scroll_offset = d_clamp(d->scroll_offset, 0.0, d->max_scroll);
 }
 
+static double dock_start_x(const NovaDock *d) {
+    if (!d) return 14.0;
+    double pad_x = (double)d_px(d, 14);
+    NovaTokens tok = nova_tokens();
+    if (tok.is_apple && d->count > 0 && d->max_scroll <= 0.5) {
+        double base_px = (double)d_px(d, d->cfg.icon_size);
+        double gap_px = (double)d_px(d, d->cfg.icon_gap);
+        double items_w = (double)d->count * base_px + (double)(d->count - 1) * gap_px;
+        double centered = ((double)d->bar_w - items_w) * 0.5;
+        return centered > pad_x ? centered : pad_x;
+    }
+    return pad_x;
+}
+
+static void dock_apple_tray_x_bounds(const NovaDock *d, int *out_l, int *out_r) {
+    int l = 0, r = d ? d->bar_w : 0;
+    NovaTokens tok = nova_tokens();
+    if (d && tok.is_apple && d->count > 0 && d->max_scroll <= 0.5) {
+        int pad = d_px(d, 13);
+        int left_edge = (int)floor(d->slots[0].cx - d->slots[0].size_px * 0.5) - pad;
+        int right_edge = (int)ceil(d->slots[d->count - 1].cx + d->slots[d->count - 1].size_px * 0.5) + pad;
+        int min_w = d_px(d, 64);
+        if (right_edge - left_edge < min_w) {
+            int mid = (left_edge + right_edge) / 2;
+            left_edge = mid - min_w / 2;
+            right_edge = left_edge + min_w;
+        }
+        if (left_edge < 0) left_edge = 0;
+        if (right_edge > d->bar_w) right_edge = d->bar_w;
+        if (right_edge > left_edge + d_px(d, 36)) {
+            l = left_edge;
+            r = right_edge;
+        }
+    }
+    if (out_l) *out_l = l;
+    if (out_r) *out_r = r;
+}
+
 static void dock_layout_slots(NovaDock *d) {
     if (!d) return;
     dock_recompute_scroll_bounds(d);
@@ -167,14 +206,16 @@ static void dock_layout_slots(NovaDock *d) {
         d->hover_index = -1;
         return;
     }
+    NovaTokens tok = nova_tokens();
     double base_px = (double)d_px(d, d->cfg.icon_size);
     double gap_px = (double)d_px(d, d->cfg.icon_gap);
     double stride = base_px + gap_px;
-    double pad_x = (double)d_px(d, 14);
+    double pad_x = dock_start_x(d);
     double label_reserve = (d->cfg.label_mode == NOVA_DOCK_LABEL_ALWAYS) ? (double)d_px(d, 14) : 0.0;
-    double top_y = (double)d_px(d, 8);
-    if (d->cfg.label_mode == NOVA_DOCK_LABEL_ALWAYS) top_y = (double)d_px(d, 5);
-    if (top_y + base_px + label_reserve > d->bar_h - d_px(d, 4)) {
+    double top_y = (double)d_px(d, 6);
+    if (d->cfg.label_mode == NOVA_DOCK_LABEL_ALWAYS) top_y = (double)d_px(d, 4);
+    else if (tok.is_apple) top_y = max((double)d_px(d, 5), ((double)d->bar_h - base_px) * 0.5);
+    else if (top_y + base_px + label_reserve > d->bar_h - d_px(d, 4)) {
         top_y = max((double)d_px(d, 4), (d->bar_h - base_px - label_reserve) * 0.5);
     }
 
@@ -206,14 +247,27 @@ static void dock_layout_slots(NovaDock *d) {
         for (int i = k0 - 1; i >= 0; i--) {
             cx[i] = cx[i + 1] - (sz[i + 1] + sz[i]) * 0.5 - gap_px;
         }
+        /* Keep centered Apple Dock softly inside viewport if magnification pushes an edge past 0..bar_w. */
+        if (tok.is_apple && d->max_scroll <= 0.5) {
+            double margin = (double)d_px(d, 14);
+            double left_over = margin - (cx[0] - sz[0] * 0.5);
+            double right_over = (cx[n - 1] + sz[n - 1] * 0.5) - ((double)d->bar_w - margin);
+            double shift = 0.0;
+            if (left_over > 0.0 && right_over <= 0.0) shift = left_over;
+            else if (right_over > 0.0 && left_over <= 0.0) shift = -right_over;
+            if (fabs(shift) > 0.01) {
+                for (int i = 0; i < n; i++) cx[i] += shift;
+            }
+        }
     }
 
     int hover = -1;
     for (int i = 0; i < n; i++) {
         d->slots[i].cx = cx[i];
         d->slots[i].size_px = sz[i];
-        /* Grow smoothly downward from top_y so top edge aligns cleanly in the Dock bar. */
-        double y0 = top_y;
+        /* In Apple mode, slight gentle lift on top edge as icon blooms downward past the sleek glass tray. */
+        double lift = tok.is_apple ? min((double)d_px(d, 2), (d->slots[i].scale - 1.0) * (double)d_px(d, 3)) : 0.0;
+        double y0 = max(1.0, top_y - lift);
         d->slots[i].cy = y0 + sz[i] * 0.5;
         d->slots[i].hit_rc.left = (LONG)floor(cx[i] - sz[i] * 0.5);
         d->slots[i].hit_rc.right = (LONG)ceil(cx[i] + sz[i] * 0.5);
@@ -264,17 +318,51 @@ static void dock_apply_edge_fade(uint32_t *bits, int w, int h, int x_start, int 
 
 static void dock_render_contents(NovaDock *d, NovaSurface *surf, int ox, int oy, int capsule_w, int capsule_h, BOOL is_overlay) {
     NovaTokens tok = nova_tokens();
-    RECT capsule = { ox, oy, ox + capsule_w, oy + capsule_h };
+    int tl = 0, tr = capsule_w;
+    dock_apple_tray_x_bounds(d, &tl, &tr);
+    /* In Apple mode, keep the frosted glass shelf sleek & compact while magnified icons bloom cleanly beyond it. */
+    int tray_h = capsule_h;
+    if (tok.is_apple && is_overlay) {
+        tray_h = d->bar_h + (int)lround((double)d_px(d, 3) * d->expand_t);
+        if (tray_h > capsule_h) tray_h = capsule_h;
+    }
+    RECT capsule = { ox + tl, oy, ox + tr, oy + tray_h };
     float radius = (float)d_px(d, tok.dock_radius);
     if (is_overlay) {
-        BYTE shadow_a = (BYTE)((tok.is_light ? 38 : 80) * d->expand_t + 0.5);
-        nova_argb_shadow(surf->bits, surf->w, surf->h, capsule, radius, d_px(d, 8), shadow_a);
-        COLORREF bg_c = tok.dock_hover_bg;
-        BYTE fill_a = tok.translucent ? (BYTE)(236 + (int)(12 * d->expand_t)) : 255;
-        nova_argb_round_rect(surf->bits, surf->w, surf->h, capsule, radius, bg_c, fill_a, tok.border, 220);
+        BYTE shadow_a = (BYTE)((tok.is_light ? (tok.is_apple ? 52 : 38) : (tok.is_apple ? 115 : 80)) * d->expand_t + 0.5);
+        nova_argb_shadow(surf->bits, surf->w, surf->h, capsule, radius, d_px(d, tok.is_apple ? 10 : 8), shadow_a);
+        if (tok.is_apple) {
+            COLORREF top_c = tok.is_light ? RGB(252, 253, 255) : RGB(62, 64, 72);
+            COLORREF bot_c = tok.is_light ? RGB(236, 239, 245) : RGB(40, 42, 48);
+            COLORREF edge_c = tok.is_light ? RGB(196, 201, 212) : RGB(24, 25, 30);
+            BYTE fill_a = tok.translucent ? (BYTE)(tok.is_light ? 228 : 224) : 255;
+            nova_argb_apple_tray(surf->bits, surf->w, surf->h, capsule, radius,
+                                 top_c, bot_c, fill_a, edge_c, 225,
+                                 RGB(255, 255, 255),
+                                 (BYTE)(tok.is_light ? 215 : 68),
+                                 (BYTE)(tok.is_light ? 130 : 28));
+        } else {
+            COLORREF bg_c = tok.dock_hover_bg;
+            BYTE fill_a = tok.translucent ? (BYTE)(236 + (int)(12 * d->expand_t)) : 255;
+            nova_argb_round_rect(surf->bits, surf->w, surf->h, capsule, radius, bg_c, fill_a, tok.border, 220);
+        }
     } else {
         nova_argb_fill_rect(surf->bits, surf->w, surf->h, (RECT){0, 0, surf->w, surf->h}, tok.bg, 255);
-        nova_argb_round_rect(surf->bits, surf->w, surf->h, capsule, radius, tok.dock_bg, 255, tok.border, 220);
+        if (tok.is_apple) {
+            /* Subtle grounding shadow behind resting macOS Dock shelf */
+            RECT sh_rc = { capsule.left, capsule.top, capsule.right, min(surf->h - 1, capsule.bottom) };
+            nova_argb_shadow(surf->bits, surf->w, surf->h, sh_rc, radius, d_px(d, 4), tok.is_light ? 34 : 68);
+            COLORREF top_c = tok.is_light ? RGB(251, 252, 255) : RGB(56, 58, 65);
+            COLORREF bot_c = tok.is_light ? RGB(238, 241, 247) : RGB(38, 40, 46);
+            COLORREF edge_c = tok.is_light ? RGB(204, 209, 218) : RGB(28, 29, 34);
+            nova_argb_apple_tray(surf->bits, surf->w, surf->h, capsule, radius,
+                                 top_c, bot_c, tok.dock_alpha, edge_c, 220,
+                                 RGB(255, 255, 255),
+                                 (BYTE)(tok.is_light ? 210 : 58),
+                                 (BYTE)(tok.is_light ? 120 : 22));
+        } else {
+            nova_argb_round_rect(surf->bits, surf->w, surf->h, capsule, radius, tok.dock_bg, 255, tok.border, 220);
+        }
     }
 
     if (d->count == 0) {
@@ -285,6 +373,15 @@ static void dock_render_contents(NovaDock *d, NovaSurface *surf, int ox, int oy,
     }
 
     RECT icon_clip = { capsule.left + d_px(d, 4), capsule.top + 1, capsule.right - d_px(d, 4), capsule.bottom - 1 };
+    if (tok.is_apple && is_overlay) {
+        icon_clip.top = 0;
+        icon_clip.bottom = surf->h - 1;
+        if (d->max_scroll <= 0.5) {
+            icon_clip.left = 0;
+            icon_clip.right = surf->w - 1;
+        }
+    }
+
     for (int i = 0; i < d->count; i++) {
         DockSlot *s = &d->slots[i];
         if (d->dragging && i == d->drag_from) continue;
@@ -293,13 +390,25 @@ static void dock_render_contents(NovaDock *d, NovaSurface *surf, int ox, int oy,
         int dy = oy + (int)lround(s->hit_rc.top);
         if (dx + sz < icon_clip.left || dx > icon_clip.right) continue;
 
-        /* Subtle hover / keyboard focus highlight pill behind icon */
-        if (i == d->hover_index || (i == d->focused_index && GetFocus() == d->bar_hwnd)) {
+        /* Classic mode shows a hover pill; Apple mode stays pure macOS (only focus ring for keyboard navigation). */
+        BOOL kbd_focused = (i == d->focused_index && GetFocus() == d->bar_hwnd);
+        if (kbd_focused || (!tok.is_apple && i == d->hover_index)) {
             RECT hrc = { dx - d_px(d, 4), dy - d_px(d, 3), dx + sz + d_px(d, 4), dy + sz + d_px(d, 3) };
             nova_argb_round_rect(surf->bits, surf->w, surf->h, hrc, (float)d_px(d, 8),
-                                 tok.hover, (BYTE)(is_overlay ? 150 : 180),
-                                 i == d->focused_index ? tok.focus : tok.border,
-                                 i == d->focused_index ? 180 : 0);
+                                 tok.hover, (BYTE)(tok.is_apple ? 70 : (is_overlay ? 150 : 180)),
+                                 kbd_focused ? tok.focus : tok.border,
+                                 kbd_focused ? 200 : 0);
+        }
+
+        /* Soft macOS floating contact drop shadow beneath each Dock icon (deepens as icon magnifies) */
+        if (tok.is_apple) {
+            float zoom_f = (float)d_clamp((s->scale - 1.0) / 0.65, 0.0, 1.0);
+            float sh_cx = (float)dx + (float)sz * 0.5f;
+            float sh_cy = (float)dy + (float)sz * 0.90f + zoom_f * (float)d_px(d, 3);
+            float sh_rx = (float)sz * (0.42f + 0.08f * zoom_f);
+            float sh_ry = (float)max(3, d_px(d, 4)) + zoom_f * (float)d_px(d, 4);
+            BYTE sh_a = (BYTE)((tok.is_light ? 30.0f : 52.0f) + zoom_f * (tok.is_light ? 36.0f : 56.0f));
+            nova_argb_ellipse_shadow(surf->bits, surf->w, surf->h, icon_clip, sh_cx, sh_cy, sh_rx, sh_ry, sh_a);
         }
 
         if (s->argb) {
@@ -309,16 +418,17 @@ static void dock_render_contents(NovaDock *d, NovaSurface *surf, int ox, int oy,
 
         if (s->item.is_running) {
             float dot_y = (float)(dy + sz + d_px(d, 3));
-            if (dot_y < capsule.bottom - 2) {
+            if (dot_y < icon_clip.bottom - 2) {
+                COLORREF dot_c = tok.is_apple ? (tok.is_light ? RGB(72, 75, 84) : RGB(240, 242, 248)) : tok.accent;
                 nova_argb_circle(surf->bits, surf->w, surf->h, (float)(dx + sz * 0.5f), dot_y,
-                                 (float)max(2, d_px(d, 2)), tok.accent, 235);
+                                 (float)max(2, d_px(d, 2)), dot_c, 235);
             }
         }
 
         if (d->cfg.label_mode == NOVA_DOCK_LABEL_ALWAYS && !(is_overlay && i == d->hover_index)) {
             int lw = max(sz + d_px(d, 10), d_px(d, 56));
             RECT lrc = { dx + sz / 2 - lw / 2, dy + sz + d_px(d, 2), dx + sz / 2 + lw / 2, dy + sz + d_px(d, 16) };
-            if (lrc.bottom <= capsule.bottom - 1) {
+            if (lrc.bottom <= icon_clip.bottom - 1) {
                 nova_argb_draw_text_ex(surf, &d->text_scratch, s->item.name, lrc, d->small_font, tok.muted,
                                        DT_CENTER | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS, 235);
             }
@@ -359,7 +469,7 @@ static void dock_render_contents(NovaDock *d, NovaSurface *surf, int ox, int oy,
     /* Insertion line & ghost icon during drag reorder */
     if (d->dragging && d->drag_from >= 0 && d->drag_from < d->count) {
         int ins = d->drag_insert;
-        int ix = ox + d_px(d, 14);
+        int ix = ox + (int)lround(dock_start_x(d));
         if (ins > 0 && ins <= d->count) {
             DockSlot *prev = &d->slots[ins - 1];
             ix = ox + (int)lround(prev->cx + prev->size_px * 0.5 + d_px(d, d->cfg.icon_gap) * 0.5);
@@ -391,17 +501,47 @@ static void dock_render_contents(NovaDock *d, NovaSurface *surf, int ox, int oy,
         HFONT old_f = d->small_font ? (HFONT)SelectObject(hdc, d->small_font) : NULL;
         GetTextExtentPoint32W(hdc, hs->item.name, lstrlenW(hs->item.name), &tsz);
         if (old_f) SelectObject(hdc, old_f);
-        int pw = min(d_px(d, 160), max(d_px(d, 44), (int)tsz.cx + d_px(d, 16)));
-        int ph = d_px(d, 20);
+        int pw = min(d_px(d, 176), max(d_px(d, 48), (int)tsz.cx + d_px(d, 20)));
+        int ph = d_px(d, 22);
         int px_c = ox + (int)lround(hs->cx);
         int pl = px_c - pw / 2;
-        if (pl < capsule.left + d_px(d, 6)) pl = capsule.left + d_px(d, 6);
-        if (pl + pw > capsule.right - d_px(d, 6)) pl = capsule.right - d_px(d, 6) - pw;
-        int pt_y = oy + hs->hit_rc.bottom + d_px(d, 5);
-        if (pt_y + ph > capsule.bottom - d_px(d, 3)) pt_y = capsule.bottom - d_px(d, 3) - ph;
+        int min_l = tok.is_apple ? d_px(d, 6) : (capsule.left + d_px(d, 6));
+        int max_r = tok.is_apple ? (surf->w - d_px(d, 6)) : (capsule.right - d_px(d, 6));
+        if (pl < min_l) pl = min_l;
+        if (pl + pw > max_r) pl = max_r - pw;
+        int tri_h = tok.is_apple ? d_px(d, 5) : 0;
+        int pt_y = oy + hs->hit_rc.bottom + d_px(d, hs->item.is_running ? 9 : 6) + tri_h;
+        int max_bot = tok.is_apple ? (surf->h - d_px(d, 6)) : (capsule.bottom - d_px(d, 3));
+        if (pt_y + ph > max_bot) pt_y = max_bot - ph;
         RECT pill = { pl, pt_y, pl + pw, pt_y + ph };
         BYTE la = (BYTE)(245 * d_clamp(d->expand_t * 1.4, 0.0, 1.0));
-        nova_argb_round_rect(surf->bits, surf->w, surf->h, pill, (float)d_px(d, 7), tok.popup, la, tok.border, la);
+        if (tok.is_apple) {
+            /* Authentic macOS floating tooltip bubble with soft drop shadow & upward pointer triangle */
+            COLORREF tip_top = tok.is_light ? RGB(252, 253, 255) : RGB(54, 56, 63);
+            COLORREF tip_bot = tok.is_light ? RGB(242, 244, 249) : RGB(42, 44, 50);
+            COLORREF tip_edge = tok.is_light ? RGB(194, 199, 210) : RGB(78, 81, 90);
+            nova_argb_shadow(surf->bits, surf->w, surf->h, pill, (float)d_px(d, 8), d_px(d, 5),
+                             (BYTE)((tok.is_light ? 44 : 96) * la / 255));
+            nova_argb_apple_tray(surf->bits, surf->w, surf->h, pill, (float)d_px(d, 8),
+                                 tip_top, tip_bot, la, tip_edge, (BYTE)(la * 220 / 255),
+                                 RGB(255, 255, 255), (BYTE)(tok.is_light ? 190 : 50), (BYTE)(tok.is_light ? 90 : 20));
+            float tip_cx = (float)px_c;
+            if (tip_cx < (float)(pill.left + d_px(d, 10))) tip_cx = (float)(pill.left + d_px(d, 10));
+            if (tip_cx > (float)(pill.right - d_px(d, 10))) tip_cx = (float)(pill.right - d_px(d, 10));
+            float half_tw = (float)d_px(d, 5);
+            nova_argb_triangle_aa(surf->bits, surf->w, surf->h,
+                                  tip_cx, (float)(pill.top - tri_h),
+                                  tip_cx - half_tw - 0.8f, (float)(pill.top + 1),
+                                  tip_cx + half_tw + 0.8f, (float)(pill.top + 1),
+                                  tip_edge, (BYTE)(la * 190 / 255));
+            nova_argb_triangle_aa(surf->bits, surf->w, surf->h,
+                                  tip_cx, (float)(pill.top - tri_h + 1),
+                                  tip_cx - half_tw, (float)(pill.top + 1.5f),
+                                  tip_cx + half_tw, (float)(pill.top + 1.5f),
+                                  tip_top, la);
+        } else {
+            nova_argb_round_rect(surf->bits, surf->w, surf->h, pill, (float)d_px(d, 7), tok.popup, la, tok.border, la);
+        }
         nova_argb_draw_text_ex(surf, &d->text_scratch, hs->item.name, pill, d->small_font, tok.text,
                                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, la);
     }
@@ -419,10 +559,10 @@ static void dock_present(NovaDock *d) {
         int base_px = d_px(d, d->cfg.icon_size);
         double max_scale = d->cfg.fisheye ? (double)d->cfg.max_scale_pct / 100.0 : 1.0;
         int max_icon = (int)ceil(base_px * max_scale);
-        int label_h = (d->cfg.label_mode != NOVA_DOCK_LABEL_NEVER) ? d_px(d, 26) : d_px(d, 8);
-        int needed_h = d_px(d, 8) + max_icon + label_h + d_px(d, 4);
+        int label_h = (d->cfg.label_mode != NOVA_DOCK_LABEL_NEVER) ? d_px(d, 38) : d_px(d, 12);
+        int needed_h = d_px(d, 8) + max_icon + label_h + d_px(d, 6);
         int capsule_h = d->bar_h + (int)lround((double)max(0, needed_h - d->bar_h) * d->expand_t);
-        int pad_x = d_px(d, 10), pad_top = d_px(d, 4), pad_bot = d_px(d, 12);
+        int pad_x = d_px(d, 12), pad_top = d_px(d, 4), pad_bot = d_px(d, 12);
         int ow = d->bar_w + pad_x * 2;
         int oh = capsule_h + pad_top + pad_bot;
         d->overlay_pad_x = pad_x;
@@ -522,27 +662,30 @@ static void dock_step_physics(NovaDock *d, double dt) {
         }
     }
 
-    /* 3. Fisheye magnification target & smoothing */
+    /* 3. Fisheye magnification target & smoothing (authentic macOS cosine-bell wave) */
     int n = d->count;
     double base_px = (double)d_px(d, d->cfg.icon_size);
     double gap_px = (double)d_px(d, d->cfg.icon_gap);
     double stride = base_px + gap_px;
-    double pad_x = (double)d_px(d, 14);
+    double pad_x = dock_start_x(d);
     double max_scale = d->cfg.fisheye ? (double)d->cfg.max_scale_pct / 100.0 : 1.0;
-    double radius = stride * 2.35;
+    double radius = stride * 2.65;
 
     for (int i = 0; i < n; i++) {
         double target = 1.0;
         if (d->hovered && d->cfg.fisheye && !d->dragging && !d->paused_for_menu && max_scale > 1.001) {
             double bx = pad_x + i * stride + base_px * 0.5 - d->scroll_offset;
             double dist = fabs(d->mouse_x - bx) / radius;
-            target = 1.0 + (max_scale - 1.0) * exp(-dist * dist);
+            if (dist < 1.0) {
+                double c = cos(dist * 1.5707963267948966);
+                target = 1.0 + (max_scale - 1.0) * c * c;
+            }
         }
         d->slots[i].target_scale = target;
         if (instant) {
             d->slots[i].scale = target;
         } else {
-            double tau = (target > d->slots[i].scale) ? (0.045 / speed_mul) : (0.060 / speed_mul);
+            double tau = (target > d->slots[i].scale) ? (0.042 / speed_mul) : (0.056 / speed_mul);
             double alpha = 1.0 - exp(-dt / tau);
             d->slots[i].scale += (target - d->slots[i].scale) * alpha;
             if (fabs(target - d->slots[i].scale) < 0.002) d->slots[i].scale = target;
@@ -562,7 +705,7 @@ static void dock_step_physics(NovaDock *d, double dt) {
 
 static void dock_ensure_timer(NovaDock *d) {
     if (!d || !IsWindow(d->bar_hwnd)) return;
-    if (dock_needs_animation(d) && d->window_active) {
+    if (dock_needs_animation(d) && IsWindowVisible(d->main_window) && !IsIconic(d->main_window)) {
         if (!d->timer_running) {
             QueryPerformanceCounter(&d->last_tick);
             d->has_last_tick = TRUE;
@@ -576,12 +719,31 @@ static void dock_ensure_timer(NovaDock *d) {
     }
 }
 
+static BOOL dock_cursor_in_active_zone(const NovaDock *d);
+
 static void dock_on_enter_or_move(NovaDock *d, HWND src_hwnd, WPARAM wp, LPARAM lp) {
     POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
     if (src_hwnd != d->bar_hwnd) MapWindowPoints(src_hwnd, d->bar_hwnd, &pt, 1);
     d->mouse_x = (double)pt.x;
     d->mouse_y = (double)pt.y;
+    NovaTokens tok = nova_tokens();
+    if (tok.is_apple && d->count > 0 && d->max_scroll <= 0.5 && !d->dragging && !d->drag_armed) {
+        int tl = 0, tr = d->bar_w;
+        dock_apple_tray_x_bounds(d, &tl, &tr);
+        int margin = d_px(d, 16);
+        if (pt.x < tl - margin || pt.x > tr + margin) {
+            if (d->hovered) {
+                d->hovered = FALSE;
+                d->hover_index = -1;
+                dock_step_physics(d, 0.016);
+                dock_present(d);
+                dock_ensure_timer(d);
+            }
+            return;
+        }
+    }
     d->hovered = TRUE;
+    d->cursor_verified_inside = dock_cursor_in_active_zone(d);
     if (d->dragging) {
         d->drag_pt = pt;
     } else if (d->drag_armed && ((wp & MK_LBUTTON) || (GetKeyState(VK_LBUTTON) & 0x8000))) {
@@ -604,15 +766,20 @@ static BOOL dock_cursor_in_active_zone(const NovaDock *d) {
     if (!GetCursorPos(&cur)) return FALSE;
     RECT bar_rc;
     GetWindowRect(d->bar_hwnd, &bar_rc);
-    if (PtInRect(&bar_rc, cur)) return TRUE;
+    int tl = 0, tr = d->bar_w;
+    dock_apple_tray_x_bounds(d, &tl, &tr);
+    int x_margin = (nova_tokens().is_apple && d->count > 0 && d->max_scroll <= 0.5) ? d_px(d, 16) : 0;
+    RECT active_bar = { bar_rc.left + max(0, tl - x_margin), bar_rc.top,
+                        bar_rc.left + min(d->bar_w, tr + x_margin), bar_rc.bottom };
+    if (PtInRect(&active_bar, cur)) return TRUE;
     if (IsWindow(d->overlay_hwnd) && IsWindowVisible(d->overlay_hwnd)) {
         RECT ov_rc;
         GetWindowRect(d->overlay_hwnd, &ov_rc);
-        /* Only treat the actual capsule area (excluding invisible outer shadow) as active zone. */
+        /* Only treat the active tray/magnified-icon region as active zone. */
         RECT cap_scr = {
-            ov_rc.left + d->overlay_pad_x,
+            ov_rc.left + d->overlay_pad_x + max(0, tl - x_margin),
             ov_rc.top + d->overlay_pad_top,
-            ov_rc.right - d->overlay_pad_x,
+            ov_rc.left + d->overlay_pad_x + min(d->bar_w, tr + x_margin),
             ov_rc.bottom - d_px(d, 10)
         };
         if (PtInRect(&cap_scr, cur)) return TRUE;
@@ -668,16 +835,24 @@ static LRESULT CALLBACK dock_common_proc(NovaDock *d, HWND hwnd, UINT msg, WPARA
         EndPaint(hwnd, &ps);
         return 0;
     }
+    case WM_PRINTCLIENT:
+        if (is_overlay && d && d->overlay_surface.dc && wp) {
+            BitBlt((HDC)wp, 0, 0, d->overlay_surface.w, d->overlay_surface.h, d->overlay_surface.dc, 0, 0, SRCCOPY);
+            return 0;
+        }
+        break;
     case WM_MOUSEMOVE:
         if (!d) break;
-        if (!is_overlay && !d->tracking_bar) {
-            TRACKMOUSEEVENT t = { sizeof(t), TME_LEAVE, hwnd, 0 };
-            d->tracking_bar = TrackMouseEvent(&t);
-        } else if (is_overlay && !d->tracking_overlay) {
-            TRACKMOUSEEVENT t = { sizeof(t), TME_LEAVE, hwnd, 0 };
-            d->tracking_overlay = TrackMouseEvent(&t);
-        }
         dock_on_enter_or_move(d, hwnd, wp, lp);
+        if (d->cursor_verified_inside) {
+            if (!is_overlay && !d->tracking_bar) {
+                TRACKMOUSEEVENT t = { sizeof(t), TME_LEAVE, hwnd, 0 };
+                d->tracking_bar = TrackMouseEvent(&t);
+            } else if (is_overlay && !d->tracking_overlay) {
+                TRACKMOUSEEVENT t = { sizeof(t), TME_LEAVE, hwnd, 0 };
+                d->tracking_overlay = TrackMouseEvent(&t);
+            }
+        }
         return 0;
     case WM_MOUSELEAVE:
         if (!d) break;
@@ -775,11 +950,11 @@ static LRESULT CALLBACK dock_common_proc(NovaDock *d, HWND hwnd, UINT msg, WPARA
             return 0;
         }
         if (wp == DOCK_ANIM_TIMER && hwnd == d->bar_hwnd) {
-            if (!d->window_active) {
+            if (!IsWindowVisible(d->main_window) || IsIconic(d->main_window)) {
                 dock_ensure_timer(d);
                 return 0;
             }
-            if (d->hovered && !d->dragging && !d->paused_for_menu && !dock_cursor_in_active_zone(d)) {
+            if (d->hovered && !d->dragging && !d->paused_for_menu && d->cursor_verified_inside && !dock_cursor_in_active_zone(d)) {
                 /* Verify whether cursor is still inside in real desktop usage; keep test_hover safe if no real hover */
                 POINT cur;
                 if (GetCursorPos(&cur)) {

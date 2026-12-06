@@ -54,6 +54,20 @@ static void test_pane_modes(Pane *p,const wchar_t *local_directory){
     close_tab(p);fm.test_mode=FALSE;assert(!current(p)->remote);
     puts("PASS remote tabs use a separate native view, preserve POSIX case and never fall back to local command execution");
 }
+typedef struct DarkProbeState {
+    BOOL (WINAPI *is_dark)(HWND);
+    BOOL found_directui;
+    BOOL directui_dark;
+} DarkProbeState;
+static BOOL CALLBACK probe_dark_child(HWND h,LPARAM data){
+    DarkProbeState *s=(DarkProbeState*)data;
+    wchar_t cls[64]=L"";GetClassNameW(h,cls,64);
+    if(!lstrcmpiW(cls,L"DirectUIHWND")){
+        s->found_directui=TRUE;
+        if(s->is_dark)s->directui_dark=s->is_dark(h);
+    }
+    return TRUE;
+}
 static void assert_view_fills_host(Tab *t){
     IShellView *view=NULL;HWND window=NULL;RECT host_rect,view_rect;
     assert(SUCCEEDED(IExplorerBrowser_GetCurrentView(t->browser,&IID_IShellView,(void**)&view)));
@@ -111,7 +125,7 @@ int wmain(int argc,wchar_t **argv){
         test_pane_modes(&fm.panes[0],root);
         nova_english=1;update_pane_mode(&fm.panes[0]);wchar_t mode_name[32];GetWindowTextW(fm.panes[0].mode_button,mode_name,32);assert(!lstrcmpW(mode_name,L"Servers"));nova_english=0;update_pane_mode(&fm.panes[0]);
         file_manager_close();assert(file_manager_open(host,root));pump(300);assert(fm.panes[0].server_mode&&!fm.panes[1].server_mode&&fm.panes[0].count==1&&!current(&fm.panes[0])->remote);file_manager_close();store_close();
-        assert(DeleteFileW(file));assert(RemoveDirectoryW(a)&&RemoveDirectoryW(b));wchar_t settings[MAX_PATH];const wchar_t *names[]={L"file-manager.ini",L"nova.json",L"local.json",L"nova.backup.json",L"local.backup.json",L"runtime.json",L"runtime.backup.json",L"runtime.base.json",L"runtime.seed.json",L"nova.migration.json"};for(unsigned i=0;i<sizeof(names)/sizeof(names[0]);i++){swprintf(settings,MAX_PATH,L"%ls\\%ls",root,names[i]);DeleteFileW(settings);}{wchar_t cleanup[MAX_PATH];const wchar_t *names[]={L"runtime.json",L"runtime.backup.json",L"runtime.base.json",L"runtime.seed.json",L"nova.migration.json"};for(unsigned i=0;i<sizeof(names)/sizeof(names[0]);i++){swprintf(cleanup,MAX_PATH,L"%ls\\%ls",root,names[i]);DeleteFileW(cleanup);}}{const char *events[]={"component=files","action=navigate","event=session_save"};check_diagnostics(root,events,3);}assert(RemoveDirectoryW(root));DestroyWindow(host);OleUninitialize();
+        assert(DeleteFileW(file));assert(RemoveDirectoryW(a)&&RemoveDirectoryW(b));wchar_t settings[MAX_PATH];const wchar_t *names[]={L"file-manager.ini",L"nova.json",L"local.json",L"nova.backup.json",L"local.backup.json",L"runtime.json",L"runtime.backup.json",L"runtime.base.json",L"runtime.seed.json",L"nova.migration.json"};for(unsigned i=0;i<sizeof(names)/sizeof(names[0]);i++){swprintf(settings,MAX_PATH,L"%ls\\%ls",root,names[i]);DeleteFileW(settings);}{wchar_t cleanup[MAX_PATH];const wchar_t *names[]={L"runtime.json",L"runtime.backup.json",L"runtime.base.json",L"runtime.seed.json",L"nova.migration.json"};for(unsigned i=0;i<sizeof(names)/sizeof(names[0]);i++){swprintf(cleanup,MAX_PATH,L"%ls\\%ls",root,names[i]);DeleteFileW(cleanup);}}{const char *events[]={"component=files","action=navigate","event=session_save","event=theme_applied"};check_diagnostics(root,events,4);}assert(RemoveDirectoryW(root));DestroyWindow(host);OleUninitialize();
         puts("PASS pane-mode isolation, saved-server routing, cancel/capacity safety, local-mode fallback, localization and reopen persistence (no clipboard or server access)");return 0;
     }
 
@@ -195,6 +209,24 @@ int wmain(int argc,wchar_t **argv){
     fm.layout=3;save_session();assert(session_int(L"Manager",L"Layout",-1)==0);file_manager_close();assert(session_int(L"Manager",L"Layout",-1)==3);
     puts("PASS 48 restored tabs create only 1/4 visible views; idle eviction to zero; history restored; debounced save flushed on close");
     assert(file_manager_open(host,root));pump(300);
+    /* Verify runtime Light -> Dark transition propagates AllowDarkModeForWindow to existing ExplorerBrowser views */
+    nova_theme_style=NOVA_THEME_APPLE;nova_light_theme=TRUE;nova_apply_uxtheme_mode(TRUE);
+    file_manager_appearance_changed();pump(120);
+    nova_light_theme=FALSE;nova_apply_uxtheme_mode(FALSE);
+    file_manager_appearance_changed();pump(120);
+    {
+        HMODULE ux=GetModuleHandleW(L"uxtheme.dll");
+        typedef BOOL (WINAPI *IsDarkFn)(HWND);
+        IsDarkFn is_dark=ux?(IsDarkFn)(void*)GetProcAddress(ux,MAKEINTRESOURCEA(137)):NULL;
+        Tab *active_t=current(&fm.panes[0]);
+        assert(active_t&&active_t->host);
+        if(is_dark){
+            assert(is_dark(active_t->host));
+            DarkProbeState ps={is_dark,FALSE,FALSE};
+            EnumChildWindows(active_t->host,probe_dark_child,(LPARAM)&ps);
+            assert(ps.found_directui&&ps.directui_dark);
+        }
+    }
     RECT pane_box;GetWindowRect(fm.panes[0].window,&pane_box);POINT pane_pt={(pane_box.left+pane_box.right)/2,(pane_box.top+pane_box.bottom)/2};
     assert(file_manager_ctrl_wheel(pane_pt,WHEEL_DELTA)&&nova_files_icon_size==24&&current(&fm.panes[0])->view_mode==FVM_SMALLICON);
     assert(file_manager_ctrl_wheel(pane_pt,WHEEL_DELTA)&&nova_files_icon_size==32&&current(&fm.panes[0])->view_mode==FVM_ICON);
@@ -206,5 +238,5 @@ int wmain(int argc,wchar_t **argv){
     puts("PASS Ctrl+Wheel resizes Files folder icons, switches view modes and persists preference");
     OleSetClipboard(old_clipboard);if(old_clipboard){OleFlushClipboard();IDataObject_Release(old_clipboard);}
     DeleteFileW(copy);DeleteFileW(file);RemoveDirectoryW(created);RemoveDirectoryW(a);RemoveDirectoryW(b);
-    store_close();wchar_t settings[MAX_PATH];swprintf(settings,MAX_PATH,L"%ls\\file-manager.ini",root);DeleteFileW(settings);swprintf(settings,MAX_PATH,L"%ls\\nova.json",root);DeleteFileW(settings);swprintf(settings,MAX_PATH,L"%ls\\local.json",root);DeleteFileW(settings);{wchar_t cleanup[MAX_PATH];const wchar_t *names[]={L"runtime.json",L"runtime.backup.json",L"runtime.base.json",L"runtime.seed.json",L"nova.migration.json"};for(unsigned i=0;i<sizeof(names)/sizeof(names[0]);i++){swprintf(cleanup,MAX_PATH,L"%ls\\%ls",root,names[i]);DeleteFileW(cleanup);}}{const char *events[]={"component=files","action=navigate","event=session_save"};check_diagnostics(root,events,3);}assert(RemoveDirectoryW(root));DestroyWindow(host);OleUninitialize();return 0;
+    store_close();wchar_t settings[MAX_PATH];swprintf(settings,MAX_PATH,L"%ls\\file-manager.ini",root);DeleteFileW(settings);swprintf(settings,MAX_PATH,L"%ls\\nova.json",root);DeleteFileW(settings);swprintf(settings,MAX_PATH,L"%ls\\local.json",root);DeleteFileW(settings);{wchar_t cleanup[MAX_PATH];const wchar_t *names[]={L"runtime.json",L"runtime.backup.json",L"runtime.base.json",L"runtime.seed.json",L"nova.migration.json"};for(unsigned i=0;i<sizeof(names)/sizeof(names[0]);i++){swprintf(cleanup,MAX_PATH,L"%ls\\%ls",root,names[i]);DeleteFileW(cleanup);}}{const char *events[]={"component=files","action=navigate","event=session_save","event=theme_applied"};check_diagnostics(root,events,4);}assert(RemoveDirectoryW(root));DestroyWindow(host);OleUninitialize();return 0;
 }

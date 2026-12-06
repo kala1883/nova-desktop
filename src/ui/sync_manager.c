@@ -28,6 +28,8 @@
 #include "../../third_party/sqlite/sqlite3.h"
 #include "../i18n.h"
 #include "../theme.h"
+#include "popup_menu.h"
+#include "themed_ui.h"
 
 #define SYNC_CLASS L"NovaSyncManager"
 #define PROGRESS_MESSAGE (WM_APP+115)
@@ -62,7 +64,7 @@ typedef struct SyncJob {
 static HWND window,owner,tab,devices,pairs,history,progress,status_text,server_text,cloud_text;
 static HWND name_edit,role_combo,project_edit,broker_edit,pair_name,group_combo,path_edit,filter_edit,delete_check;
 static HFONT font,title_font;
-static HBRUSH background,panel;
+static HBRUSH background,panel,input_brush;
 static SyncSettings settings;
 static BOOL loaded,ready,shutting_down,runtime,refreshing;
 static SyncJob *job;
@@ -102,7 +104,7 @@ static void render_folder_detail(void);
 static void render_changes(void);
 static const wchar_t *publisher_name(int role);
 static void start_batch(int action);
-static int confirm_publication_removal(const wchar_t *question){return MessageBoxW(window,question,nova_text(L"移除发布目录",L"Remove publication"),MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION);}
+static int confirm_publication_removal(const wchar_t *question){return nova_message_box(window,question,nova_text(L"移除发布目录",L"Remove publication"),MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION);}
 static int (*confirm_retire)(const wchar_t*)=confirm_publication_removal;
 static void continue_batch(void);
 static BOOL (*run_backend)(SyncRequest*,int,SyncResult*)=sync_client_run;
@@ -166,36 +168,22 @@ static LRESULT CALLBACK tab_paint(HWND h,UINT message,WPARAM wp,LPARAM lp,UINT_P
     if(message==WM_PAINT||message==WM_PRINTCLIENT){
         PAINTSTRUCT paint;
         HDC dc=message==WM_PAINT?BeginPaint(h,&paint):(HDC)wp;
-        RECT client;
-        GetClientRect(h,&client);
-        FillRect(dc,&client,background);
-        HFONT old=SelectObject(dc,font);
-        SetBkMode(dc,TRANSPARENT);
-        int cur=TabCtrl_GetCurSel(h);
-        for(int i=0;i<TabCtrl_GetItemCount(h);i++){RECT area;
-            TabCtrl_GetItemRect(h,i,&area);
-            BOOL sel=cur==i;
-            RECT pill=area;InflateRect(&pill,-px(2),-px(1));
-            nova_draw_rounded_box(dc,pill,px(6),nova_theme_bg(),sel?nova_theme_accent():nova_theme_button(),nova_theme_border(),!sel);
-            SetTextColor(dc,sel?nova_theme_primary_text():nova_theme_tab_inactive_text());
-            wchar_t name[80];
-            TCITEMW item={0};
-            item.mask=TCIF_TEXT;
-            item.pszText=name;
-            item.cchTextMax=80;
-            TabCtrl_GetItem(h,i,&item);
-            DrawTextW(dc,name,-1,&area,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
-            if(GetFocus()==h&&sel){InflateRect(&area,-3,-3);
-                DrawFocusRect(dc,&area);
-                }}
-        SelectObject(dc,old);
+        nova_ui_paint_tabctrl(h,dc);
         if(message==WM_PAINT)EndPaint(h,&paint);
         return 0;
     }
     if(message==WM_ERASEBKGND)return 1;
+    if(message==WM_MOUSEMOVE){
+        TRACKMOUSEEVENT t={sizeof(t),TME_LEAVE,h,0};TrackMouseEvent(&t);
+        TCHITTESTINFO hi={0};hi.pt=(POINT){GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
+        int hit=TabCtrl_HitTest(h,&hi),prev=(int)(INT_PTR)GetPropW(h,L"NovaUiTabHot")-1;
+        if(hit!=prev){SetPropW(h,L"NovaUiTabHot",(HANDLE)(INT_PTR)(hit+1));InvalidateRect(h,NULL,FALSE);}
+    }
+    if(message==WM_MOUSELEAVE&&GetPropW(h,L"NovaUiTabHot")){RemovePropW(h,L"NovaUiTabHot");InvalidateRect(h,NULL,FALSE);}
+    if(message==WM_NCDESTROY){RemovePropW(h,L"NovaUiTabHot");RemovePropW(h,L"NovaUiParentBg");RemoveWindowSubclass(h,tab_paint,id);}
     return DefSubclassProc(h,message,wp,lp);
 }
-static HWND table(int id){HWND h=control(WC_LISTVIEWW,L"",WS_TABSTOP|WS_BORDER|LVS_REPORT|LVS_SINGLESEL|LVS_SHOWSELALWAYS,id);
+static HWND table(int id){HWND h=control(WC_LISTVIEWW,L"",WS_TABSTOP|LVS_REPORT|LVS_SINGLESEL|LVS_SHOWSELALWAYS,id);
     ListView_SetExtendedListViewStyle(h,LVS_EX_FULLROWSELECT|LVS_EX_DOUBLEBUFFER|LVS_EX_LABELTIP);
     SetWindowSubclass(h,list_notifications,1,0);
     ListView_SetBkColor(h,nova_theme_panel());
@@ -735,7 +723,7 @@ static void finish_job(void){
         MultiByteToWideChar(CP_UTF8,0,j->result.ssh.fingerprint,-1,fingerprint,80);
         SshLogin *endpoint=j->result.target_error?&j->request.target_login:&j->request.login;
         swprintf(question,768,nova_text(L"首次连接到 %ls:%d。\nSHA256：%ls\n\n请独立核验，是否信任？",L"First connection to %ls:%d.\nSHA256: %ls\n\nVerify independently. Trust this host?"),endpoint->server.host,endpoint->server.port,fingerprint);
-        if(MessageBoxW(window,question,nova_text(L"核验同步服务器",L"Verify synchronization server"),MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)==IDYES){wchar_t target[384];
+        if(nova_message_box(window,question,nova_text(L"核验同步服务器",L"Verify synchronization server"),MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)==IDYES){wchar_t target[384];
             pin_target(&endpoint->server,target);
             CREDENTIALW pin={0};
             pin.Type=CRED_TYPE_GENERIC;
@@ -1189,12 +1177,13 @@ static void start_batch(int action){
 static void subscribe_folder(void){
     if(job||settings.count>=SYNC_PAIR_LIMIT||!settings.registered)return;
     int choice=catalog_choice;
-    if(choice<0){HMENU menu=CreatePopupMenu();
-        for(int i=0;i<group_count;i++){BOOL bound=FALSE;for(int j=0;j<settings.count;j++)if(!wcscmp(groups[i].id,settings.pairs[j].dataset))bound=TRUE;
-            if(!bound)AppendMenuW(menu,MF_STRING,(UINT_PTR)i+1,groups[i].name);
+    if(choice<0){
+        NovaPopupItem items[SYNC_PAIR_LIMIT];int n=0;
+        for(int i=0;i<group_count&&n<SYNC_PAIR_LIMIT;i++){BOOL bound=FALSE;for(int j=0;j<settings.count;j++)if(!wcscmp(groups[i].id,settings.pairs[j].dataset))bound=TRUE;
+            if(!bound)items[n++]=(NovaPopupItem){NOVA_POPUP_ITEM,(UINT)(i+1),groups[i].name,NULL,FALSE,FALSE,NULL,0};
         }
         RECT area;GetWindowRect(GetDlgItem(window,C_SUBSCRIBE),&area);
-        choice=(int)TrackPopupMenu(menu,TPM_RETURNCMD|TPM_LEFTALIGN,area.left,area.bottom,0,window,NULL)-1;DestroyMenu(menu);
+        if(n>0)choice=(int)nova_popup_menu_track(window,area,NOVA_POPUP_ALIGN_LEFT,items,n)-1;
     }
     if(choice<0||choice>=group_count){text(nova_text(L"暂无可订阅目录。请先刷新，或在另一台电脑发布目录。",L"No folders available. Refresh, or publish a folder on another device."));return;}
     new_pair();subscribing=TRUE;lstrcpyW(draft_pair.group,groups[choice].name);lstrcpyW(draft_pair.dataset,groups[choice].id);SetWindowTextW(pair_name,groups[choice].name);SendMessageW(group_combo,CB_SETCURSEL,choice+1,0);controls();layout();
@@ -1445,9 +1434,11 @@ static LRESULT CALLBACK window_proc(HWND h,UINT message,WPARAM wp,LPARAM lp){
             title_font=nova_create_ui_font(dpi,20,FW_SEMIBOLD);
             background=CreateSolidBrush(nova_theme_bg());
             panel=CreateSolidBrush(nova_theme_panel());
+            input_brush=CreateSolidBrush(nova_theme_input());
         tab=control(WC_TABCONTROLW,L"",WS_TABSTOP|TCS_OWNERDRAWFIXED|TCS_FIXEDWIDTH,C_TAB);
+            nova_ui_set_parent_bg(tab,nova_theme_bg());
             SetWindowSubclass(tab,tab_paint,1,0);
-            SendMessageW(tab,TCM_SETITEMSIZE,0,MAKELPARAM(px(168),px(28)));
+            SendMessageW(tab,TCM_SETITEMSIZE,0,MAKELPARAM(px(168),px(30)));
             for(int i=0;i<4;i++){TCITEMW t={0};
                 t.mask=TCIF_TEXT;
                 t.pszText=L"";
@@ -1456,7 +1447,10 @@ static LRESULT CALLBACK window_proc(HWND h,UINT message,WPARAM wp,LPARAM lp){
             cloud_text=control(L"STATIC",nova_text(L"尚未连接云端",L"Cloud not connected"),0,C_CLOUD);
         button(C_SERVER,L"");
             name_edit=control(L"EDIT",L"",WS_TABSTOP|ES_AUTOHSCROLL,C_NAME);
-            role_combo=control(WC_COMBOBOXW,L"",WS_TABSTOP|CBS_DROPDOWNLIST,C_ROLE);
+            role_combo=control(WC_COMBOBOXW,L"",WS_TABSTOP|CBS_DROPDOWNLIST|CBS_OWNERDRAWFIXED|CBS_HASSTRINGS,C_ROLE);
+            nova_ui_subclass_combobox(role_combo,nova_theme_bg());
+            SendMessageW(role_combo,CB_SETITEMHEIGHT,(WPARAM)-1,px(24));
+            SendMessageW(role_combo,CB_SETITEMHEIGHT,0,px(26));
             button(C_REGISTER,L"");
             button(C_REFRESH,L"");
             button(C_IMPORT,L"");
@@ -1507,14 +1501,18 @@ static LRESULT CALLBACK window_proc(HWND h,UINT message,WPARAM wp,LPARAM lp){
             heading=control(L"STATIC",L"",0,C_HEADING);SendMessageW(heading,WM_SETFONT,(WPARAM)title_font,TRUE);
             empty_text=control(L"STATIC",L"",SS_CENTER,C_EMPTY);
             pair_name=control(L"EDIT",L"",WS_TABSTOP|ES_AUTOHSCROLL,C_PAIR_NAME);
-            group_combo=control(WC_COMBOBOXW,L"",WS_TABSTOP|CBS_DROPDOWNLIST,C_GROUP);
+            group_combo=control(WC_COMBOBOXW,L"",WS_TABSTOP|CBS_DROPDOWNLIST|CBS_OWNERDRAWFIXED|CBS_HASSTRINGS,C_GROUP);
+            nova_ui_subclass_combobox(group_combo,nova_theme_bg());
+            SendMessageW(group_combo,CB_SETITEMHEIGHT,(WPARAM)-1,px(24));
+            SendMessageW(group_combo,CB_SETITEMHEIGHT,0,px(26));
             path_edit=control(L"EDIT",L"",WS_TABSTOP|ES_AUTOHSCROLL,C_PATH);
             filter_edit=control(L"EDIT",L"",WS_TABSTOP|ES_AUTOHSCROLL,C_FILTER);
             button(C_BROWSE,L"");
             delete_check=control(L"BUTTON",L"",WS_TABSTOP|BS_AUTOCHECKBOX,C_DELETE);
-            SetWindowTheme(delete_check,nova_light_theme?L"Explorer":L"",nova_light_theme?NULL:L"");
+            SetWindowTheme(delete_check,L"",L"");
+            nova_ui_subclass_checkbox(delete_check,nova_theme_bg());
             {HWND edits[]={name_edit,project_edit,broker_edit,target_project_edit,target_root_edit,quota_edit,reserve_edit,pair_name,path_edit,filter_edit};
-             for(unsigned i=0;i<sizeof(edits)/sizeof(edits[0]);i++)if(edits[i])SendMessageW(edits[i],EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELPARAM(px(8),px(8)));}
+             for(unsigned i=0;i<sizeof(edits)/sizeof(edits[0]);i++)if(edits[i]){SendMessageW(edits[i],EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELPARAM(px(8),px(8)));nova_ui_subclass_edit_focus(edits[i]);}}
             button(C_SAVE,L"");
         history=table(C_LOG);
             for(int i=0;i<6;i++)add_column(history,i,L"",i==0?240:i==4?300:140);
@@ -1522,8 +1520,7 @@ static LRESULT CALLBACK window_proc(HWND h,UINT message,WPARAM wp,LPARAM lp){
             progress=control(PROGRESS_CLASSW,L"",PBS_SMOOTH,C_PROGRESS);
             SendMessageW(progress,PBM_SETRANGE,0,MAKELPARAM(0,100));
             SetWindowTheme(progress,L"",L"");
-            SendMessageW(progress,PBM_SETBKCOLOR,0,nova_theme_panel());
-            SendMessageW(progress,PBM_SETBARCOLOR,0,nova_theme_accent());
+            nova_ui_subclass_progress(progress,nova_theme_bg());
             status_text=control(L"STATIC",L"",0,6300);
             button(C_CLOSE,L"");
         SendMessageW(name_edit,EM_SETLIMITTEXT,100,0);
@@ -1567,20 +1564,14 @@ static LRESULT CALLBACK window_proc(HWND h,UINT message,WPARAM wp,LPARAM lp){
                         }}
             if(n->hwndFrom==ListView_GetHeader(lists[i])&&n->code==NM_CUSTOMDRAW){NMCUSTOMDRAW *d=(NMCUSTOMDRAW*)lp;
                     if(d->dwDrawStage==CDDS_PREPAINT)return CDRF_NOTIFYITEMDRAW;
-                    if(d->dwDrawStage==CDDS_ITEMPREPAINT){FillRect(d->hdc,&d->rc,panel);
-                        wchar_t label[128];
+                    if(d->dwDrawStage==CDDS_ITEMPREPAINT){
+                        wchar_t label[128]=L"";
                         HDITEMW item={0};
                         item.mask=HDI_TEXT;
                         item.pszText=label;
                         item.cchTextMax=128;
                         Header_GetItem(n->hwndFrom,(int)d->dwItemSpec,&item);
-                        RECT area=d->rc;
-                        area.left+=px(8);
-                        SetBkMode(d->hdc,TRANSPARENT);
-                        SetTextColor(d->hdc,nova_theme_text());
-                        HFONT old=SelectObject(d->hdc,font);
-                        DrawTextW(d->hdc,label,-1,&area,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX);
-                        SelectObject(d->hdc,old);
+                        nova_ui_draw_header_item(d,dpi,font,label);
                         return CDRF_SKIPDEFAULT;
                         }}
         }
@@ -1605,7 +1596,7 @@ static LRESULT CALLBACK window_proc(HWND h,UINT message,WPARAM wp,LPARAM lp){
             if(n->hwndFrom==history&&(n->code==LVN_ITEMCHANGED||n->code==NM_DBLCLK)){
                 int index=ListView_GetNextItem(history,-1,LVNI_SELECTED);
                 if(index>=0&&index<24&&history_codes[index]!=SYNC_OK){wchar_t detail[2048];failure_message(detail,history_codes[index],history_details[index]);text(detail);
-                    if(n->code==NM_DBLCLK)MessageBoxW(window,detail,nova_text(L"传输详情",L"Transfer details"),MB_OK|MB_ICONINFORMATION);
+                    if(n->code==NM_DBLCLK)nova_message_box(window,detail,nova_text(L"传输详情",L"Transfer details"),MB_OK|MB_ICONINFORMATION);
                 }
             }
             if(n->hwndFrom==pairs&&n->code==NM_DBLCLK&&!job){if(catalog_choice>=0)subscribe_folder();else if(selected>=0){editing=TRUE;layout();}}
@@ -1631,16 +1622,20 @@ static LRESULT CALLBACK window_proc(HWND h,UINT message,WPARAM wp,LPARAM lp){
         case C_CANCEL_EDIT:editing=advanced=FALSE;new_index=-1;select_pair(selected<settings.count?selected:settings.count?0:-1);populate_pairs();layout();break;
         case C_FOLDER_MENU:{
             if(job||editing||catalog_mode||selected<0||selected>=settings.count)break;
-            HMENU menu=CreatePopupMenu();if(!menu)break;
-            const int ids[]={C_EDIT,C_AUTO,C_REMOVE};
-            for(size_t i=0;i<sizeof(ids)/sizeof(ids[0]);i++){
-                if(i==2)AppendMenuW(menu,MF_SEPARATOR,0,NULL);
-                wchar_t label[160];GetWindowTextW(GetDlgItem(window,ids[i]),label,160);
-                AppendMenuW(menu,MF_STRING|(IsWindowEnabled(GetDlgItem(window,ids[i]))?MF_ENABLED:MF_GRAYED),(UINT_PTR)ids[i],label);
-            }
+            wchar_t lbl0[160]=L"",lbl1[160]=L"",lbl2[160]=L"";
+            GetWindowTextW(GetDlgItem(window,C_EDIT),lbl0,160);
+            GetWindowTextW(GetDlgItem(window,C_AUTO),lbl1,160);
+            GetWindowTextW(GetDlgItem(window,C_REMOVE),lbl2,160);
+            NovaPopupItem items[]={
+                {NOVA_POPUP_ITEM,C_EDIT,lbl0,NULL,FALSE,!IsWindowEnabled(GetDlgItem(window,C_EDIT)),NULL,0},
+                {NOVA_POPUP_ITEM,C_AUTO,lbl1,NULL,FALSE,!IsWindowEnabled(GetDlgItem(window,C_AUTO)),NULL,0},
+                {NOVA_POPUP_SEPARATOR,0,NULL,NULL,FALSE,FALSE,NULL,0},
+                {NOVA_POPUP_ITEM,C_REMOVE,lbl2,NULL,FALSE,!IsWindowEnabled(GetDlgItem(window,C_REMOVE)),NULL,0}
+            };
             RECT area;GetWindowRect(GetDlgItem(window,C_FOLDER_MENU),&area);
-            UINT command=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTALIGN,area.right,area.bottom,0,window,NULL);
-            DestroyMenu(menu);if(command)SendMessageW(window,WM_COMMAND,command,0);break;
+            UINT command=nova_popup_menu_track(window,area,NOVA_POPUP_ALIGN_RIGHT,items,4);
+            if(command)SendMessageW(window,WM_COMMAND,command,0);
+            break;
         }
         case C_BIND:start_job(SYNC_JOB_BIND,TRUE);break;
         case C_EDIT:editing=!editing;layout();break;
@@ -1748,40 +1743,42 @@ static LRESULT CALLBACK window_proc(HWND h,UINT message,WPARAM wp,LPARAM lp){
                     persist(&next);
                     }break;
                 }}return 0;
+    case WM_MEASUREITEM:{
+        MEASUREITEMSTRUCT *mi=(MEASUREITEMSTRUCT*)lp;
+        if(mi->CtlType==ODT_COMBOBOX){mi->itemHeight=px(26);return TRUE;}
+        break;
+    }
     case WM_DRAWITEM:{
         DRAWITEMSTRUCT *d=(DRAWITEMSTRUCT*)lp;
-            wchar_t label[160]=L"";
-            BOOL selected_state=(d->itemState&ODS_SELECTED)!=0;
+        if(d->CtlType==ODT_COMBOBOX){nova_ui_draw_combobox_item(d,dpi,font);return TRUE;}
+        wchar_t label[160]=L"";
+        BOOL selected_state=(d->itemState&ODS_SELECTED)!=0;
         if(d->CtlType==ODT_TAB){TCITEMW item={0};
-                item.mask=TCIF_TEXT;
-                item.pszText=label;
-                item.cchTextMax=160;
-                TabCtrl_GetItem(tab,(int)d->itemID,&item);
-                selected_state=TabCtrl_GetCurSel(tab)==(int)d->itemID;
-                }
-        else if(d->CtlType==ODT_BUTTON)GetWindowTextW(d->hwndItem,label,160);
-            else break;
+            item.mask=TCIF_TEXT;item.pszText=label;item.cchTextMax=160;
+            TabCtrl_GetItem(tab,(int)d->itemID,&item);
+            selected_state=TabCtrl_GetCurSel(tab)==(int)d->itemID;
+        }else if(d->CtlType==ODT_BUTTON)GetWindowTextW(d->hwndItem,label,160);
+        else break;
         BOOL primary=d->CtlID==C_SYNC_ALL||d->CtlID==C_DEPLOY||d->CtlID==C_REGISTER||d->CtlID==C_SAVE;
+        BOOL is_seg=(d->CtlID==C_MY_FOLDERS||d->CtlID==C_CATALOG||d->CtlID==C_FILES_VIEW||d->CtlID==C_DEVICES_VIEW);
         if((d->CtlID==C_MY_FOLDERS&&!catalog_mode)||(d->CtlID==C_CATALOG&&catalog_mode)||(d->CtlID==C_FILES_VIEW&&!devices_mode&&!catalog_mode)||(d->CtlID==C_DEVICES_VIEW&&(devices_mode||catalog_mode)))selected_state=TRUE;
         BOOL disabled=(d->itemState&ODS_DISABLED)!=0;
         BOOL hot=sync_hot_button==d->hwndItem&&!disabled;
         BOOL pressed=(d->itemState&ODS_SELECTED)!=0;
-        COLORREF color=disabled?nova_theme_button_disabled():(selected_state||primary)?((hot||pressed)?nova_theme_accent_hot():nova_theme_accent()):(hot||pressed)?nova_theme_hover():nova_theme_button();
-            nova_draw_rounded_box(d->hDC,d->rcItem,px(6),nova_theme_bg(),color,nova_theme_border(),!selected_state&&!primary);
-        SetBkMode(d->hDC,TRANSPARENT);
-            SetTextColor(d->hDC,disabled?nova_theme_disabled():(selected_state||primary)?nova_theme_primary_text():nova_theme_text());
-            HFONT old=SelectObject(d->hDC,font);
-            RECT area=d->rcItem;
-            DrawTextW(d->hDC,label,-1,&area,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
-            if(d->itemState&ODS_FOCUS){InflateRect(&area,-3,-3);
-                DrawFocusRect(d->hDC,&area);
-                }SelectObject(d->hDC,old);
-            return TRUE;
+        if(is_seg){
+            nova_ui_draw_segmented_button(d->hDC,d->rcItem,dpi,font,label,nova_theme_bg(),selected_state,hot,pressed,disabled,(d->itemState&ODS_FOCUS)!=0);
+        }else{
+            nova_ui_draw_button(d->hDC,d->rcItem,dpi,font,label,nova_theme_bg(),primary,selected_state,hot,pressed,disabled,(d->itemState&ODS_FOCUS)!=0);
+        }
+        return TRUE;
     }
     case WM_PAINT:{
         PAINTSTRUCT ps;HDC dc=BeginPaint(h,&ps);
+        NovaTokens tok=nova_tokens();
         HWND edits[]={name_edit,project_edit,broker_edit,target_project_edit,target_root_edit,quota_edit,reserve_edit,pair_name,path_edit,filter_edit};
-        for(unsigned i=0;i<sizeof(edits)/sizeof(edits[0]);i++)if(edits[i]&&IsWindowVisible(edits[i])){RECT cr;GetWindowRect(edits[i],&cr);MapWindowPoints(NULL,h,(POINT*)&cr,2);InflateRect(&cr,2,2);nova_frame_rounded(dc,cr,px(6),nova_theme_border());}
+        for(unsigned i=0;i<sizeof(edits)/sizeof(edits[0]);i++)nova_ui_draw_input_frame(dc,h,edits[i],dpi,tok.bg,tok.input);
+        HWND lists[]={devices,pairs,history,changes,participants};
+        for(unsigned i=0;i<sizeof(lists)/sizeof(lists[0]);i++)nova_ui_draw_input_frame(dc,h,lists[i],dpi,tok.bg,tok.panel);
         EndPaint(h,&ps);return 0;
     }
     case WM_CTLCOLORSTATIC:{
@@ -1792,9 +1789,8 @@ static LRESULT CALLBACK window_proc(HWND h,UINT message,WPARAM wp,LPARAM lp){
         return (LRESULT)background;
     }
     case WM_CTLCOLORBTN:SetTextColor((HDC)wp,nova_theme_text());SetBkColor((HDC)wp,nova_theme_bg());return (LRESULT)background;
-    case WM_CTLCOLOREDIT:case WM_CTLCOLORLISTBOX:SetTextColor((HDC)wp,nova_theme_text());
-        SetBkColor((HDC)wp,nova_theme_panel());
-        return (LRESULT)panel;
+    case WM_CTLCOLOREDIT:SetTextColor((HDC)wp,nova_theme_text());SetBkColor((HDC)wp,nova_theme_input());return (LRESULT)(input_brush?input_brush:panel);
+    case WM_CTLCOLORLISTBOX:SetTextColor((HDC)wp,nova_theme_text());SetBkColor((HDC)wp,nova_theme_popup());return (LRESULT)panel;
     case WM_ERASEBKGND:{RECT r;
             GetClientRect(h,&r);
             FillRect((HDC)wp,&r,background);
@@ -1807,6 +1803,7 @@ static LRESULT CALLBACK window_proc(HWND h,UINT message,WPARAM wp,LPARAM lp){
         DeleteObject(title_font);
         DeleteObject(background);
         DeleteObject(panel);
+        if(input_brush){DeleteObject(input_brush);input_brush=NULL;}
         window=NULL;
         return 0;
     }return DefWindowProcW(h,message,wp,lp);
@@ -1899,9 +1896,10 @@ static BOOL CALLBACK sync_child_appearance(HWND child,LPARAM f){
 }
 void sync_manager_appearance_changed(void){
     if(!window)return;
-    HBRUSH next_bg=CreateSolidBrush(nova_theme_bg()),next_panel=CreateSolidBrush(nova_theme_panel());
+    HBRUSH next_bg=CreateSolidBrush(nova_theme_bg()),next_panel=CreateSolidBrush(nova_theme_panel()),next_input=CreateSolidBrush(nova_theme_input());
     if(next_bg){if(background)DeleteObject(background);background=next_bg;}
     if(next_panel){if(panel)DeleteObject(panel);panel=next_panel;}
+    if(next_input){if(input_brush)DeleteObject(input_brush);input_brush=next_input;}
     HFONT next_font=nova_create_ui_font(dpi,14,FW_NORMAL),next_title=nova_create_ui_font(dpi,20,FW_SEMIBOLD);
     HFONT old_font=font,old_title=title_font;
     if(next_font)font=next_font;
@@ -1914,10 +1912,12 @@ void sync_manager_appearance_changed(void){
         ListView_SetTextBkColor(lists[i],nova_theme_panel());
         ListView_SetTextColor(lists[i],nova_theme_text());
     }
-    if(progress){
-        SendMessageW(progress,PBM_SETBKCOLOR,0,nova_theme_panel());
-        SendMessageW(progress,PBM_SETBARCOLOR,0,nova_theme_accent());
-    }
+    COLORREF bg_c=nova_theme_bg();
+    if(tab)nova_ui_set_parent_bg(tab,bg_c);
+    if(role_combo)nova_ui_set_parent_bg(role_combo,bg_c);
+    if(group_combo)nova_ui_set_parent_bg(group_combo,bg_c);
+    if(delete_check)nova_ui_set_parent_bg(delete_check,bg_c);
+    if(progress)nova_ui_set_parent_bg(progress,bg_c);
     if(old_font&&old_font!=font)DeleteObject(old_font);
     if(old_title&&old_title!=title_font)DeleteObject(old_title);
     nova_apply_window_chrome(window);

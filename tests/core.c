@@ -269,6 +269,11 @@ int wmain(int argc,wchar_t **argv) {
     assert(store_set_int(L"app",L"Nova",L"LightTheme",1)&&store_set_int(L"app",L"Nova",L"ColorMode",NOVA_COLOR_LIGHT));nova_light_theme=FALSE;load_config();
     assert(nova_light_theme&&nova_theme_bg()!=RGB(14,19,29)&&nova_theme_text()!=RGB(236,241,249));
     assert(nova_theme_bg()!=RGB(255,255,255)&&nova_theme_popup()!=RGB(255,255,255));
+    NovaTokens apple_light_tok=nova_tokens_for(NOVA_THEME_APPLE,TRUE,NOVA_ACCENT_DEFAULT,NOVA_DENSITY_STANDARD,TRUE,TRUE);
+    NovaTokens apple_dark_tok=nova_tokens_for(NOVA_THEME_APPLE,FALSE,NOVA_ACCENT_DEFAULT,NOVA_DENSITY_STANDARD,TRUE,TRUE);
+    assert(apple_light_tok.is_apple&&apple_light_tok.bg!=RGB(255,255,255)&&apple_light_tok.popup!=RGB(255,255,255));
+    assert(apple_light_tok.pane_header!=apple_light_tok.panel&&apple_dark_tok.pane_header!=apple_dark_tok.panel);
+    assert(apple_dark_tok.panel==RGB(32,32,32));
     COLORREF light_net=nova_theme_monitor_color(MON_NET);
     nova_light_theme=FALSE;assert(light_net!=nova_theme_monitor_color(MON_NET));
     nova_theme_style=NOVA_THEME_APPLE;nova_color_mode=NOVA_COLOR_LIGHT;nova_light_theme=TRUE;
@@ -350,7 +355,7 @@ int wmain(int argc,wchar_t **argv) {
         assert(LoadImageW(wc.hInstance,MAKEINTRESOURCEW(IDI_NOVA),IMAGE_ICON,32,32,LR_SHARED));
         assert(RegisterClassExW(&wc));
         HDC test_dc=GetDC(NULL);dpi=GetDeviceCaps(test_dc,LOGPIXELSX);ReleaseDC(NULL,test_dc);
-        HWND window=CreateWindowExW(WS_EX_CONTROLPARENT,wc.lpszClassName,L"NOVA integration test",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,100,100,px(1100),px(760),NULL,NULL,wc.hInstance,NULL);
+        HWND window=CreateWindowExW(WS_EX_CONTROLPARENT,wc.lpszClassName,L"NOVA integration test",WS_POPUP|WS_THICKFRAME|WS_MINIMIZEBOX|WS_MAXIMIZEBOX|WS_SYSMENU|WS_CLIPCHILDREN,100,100,px(1100),px(760),NULL,NULL,wc.hInstance,NULL);
         assert(window);ShowWindow(window,SW_SHOWNOACTIVATE);RECT before,after;GetWindowRect(window,&before);
         if(lstrcmpW(argv[1],L"--desktop")==0){
         assert(set_pinned(TRUE)&&pinned&&!GetParent(window));
@@ -368,8 +373,8 @@ int wmain(int argc,wchar_t **argv) {
         RECT settings_rect,desktop_rect,launch_rect,clover_rect;
         GetWindowRect(settings_button,&settings_rect);GetWindowRect(desktop_button,&desktop_rect);
         GetWindowRect(launch_button,&launch_rect);GetWindowRect(clover_button,&clover_rect);
-        assert(settings_rect.left<desktop_rect.left&&launch_rect.right<clover_rect.left);
-        assert(launch_rect.right-launch_rect.left<=px(44)&&clover_rect.right-clover_rect.left<=px(44));
+        assert(clover_rect.right<=settings_rect.left+1&&settings_rect.left<desktop_rect.left);
+        assert(clover_rect.top==settings_rect.top&&launch_rect.right-launch_rect.left<=px(44));
         SendMessageW(window,WM_COMMAND,ID_MAXIMIZE,0);assert(IsZoomed(window));
         SendMessageW(window,WM_COMMAND,ID_MAXIMIZE,0);assert(!IsZoomed(window));
         MONITORINFO monitor={0};monitor.cbSize=sizeof(monitor);assert(GetMonitorInfoW(MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST),&monitor));GetWindowRect(window,&after);
@@ -390,8 +395,8 @@ int wmain(int argc,wchar_t **argv) {
         nova_english=TRUE;update_dashboard_description();GetWindowTextW(system_dashboard,metric_name,224);assert(wcsstr(metric_name,L"Task Manager"));
         nova_english=FALSE;stats_baseline=FALSE;sample_stats();assert(system_cpu==-1);
         system_cpu=29;memory_load=79;update_dashboard_description();
-        RECT gauge_rect,win_rect,dock_rect;GetWindowRect(system_dashboard,&gauge_rect);GetWindowRect(window,&win_rect);GetWindowRect(nova_dock_hwnd(app_dock),&dock_rect);GetWindowRect(settings_button,&settings_rect);
-        assert(gauge_rect.top>=win_rect.top&&gauge_rect.bottom<=win_rect.top+caption_height()+px(4)&&gauge_rect.right<=settings_rect.left);
+        RECT gauge_rect,win_rect,dock_rect;GetWindowRect(system_dashboard,&gauge_rect);GetWindowRect(window,&win_rect);GetWindowRect(nova_dock_hwnd(app_dock),&dock_rect);GetWindowRect(clover_button,&clover_rect);GetWindowRect(settings_button,&settings_rect);
+        assert(gauge_rect.top>=win_rect.top&&gauge_rect.bottom<=win_rect.top+caption_height()+px(4)&&gauge_rect.right<=clover_rect.left&&clover_rect.right<=settings_rect.left+1);
         assert(dock_rect.top>=gauge_rect.bottom);
         SendMessageW(window,WM_TIMER,STATS_TIMER,0);assert(GetUpdateRect(system_dashboard,NULL,FALSE));
         system_cpu=29;memory_load=79;update_dashboard_description();
@@ -692,16 +697,72 @@ int wmain(int argc,wchar_t **argv) {
         active_space=1;assert(ensure_items(1));test_launch_count=0;int expected_launches=spaces[1].app_count;SendMessageW(window,WM_COMMAND,ID_LAUNCH_ALL,0);
         assert(test_launch_count==expected_launches&&!bulk_launch_running);
 
-        /* Clover Menu open, submenu, bounds, switch workspace, Esc close */
+        /* Clover Menu open, submenu hover stability across card margin/gap, bounds, switch workspace, Esc close */
         GetWindowRect(window,&after);
         SendMessageW(window,WM_COMMAND,ID_CLOVER_MENU,0);
         assert(nova_clover_menu_is_open(clover_menu));
-        HWND cm_h=nova_clover_menu_hwnd(clover_menu);assert(IsWindow(cm_h)&&IsWindowVisible(cm_h));
-        GetWindowRect(launch_button,&launch_rect);
-        RECT cm_r;GetWindowRect(cm_h,&cm_r);assert(cm_r.right<=after.right+px(16)&&cm_r.top>=launch_rect.top);
+        HWND cm_h=nova_clover_menu_hwnd(clover_menu),sm_h=nova_clover_menu_sub_hwnd(clover_menu);
+        assert(IsWindow(cm_h)&&IsWindowVisible(cm_h));
+        GetWindowRect(clover_button,&clover_rect);
+        RECT cm_r;GetWindowRect(cm_h,&cm_r);assert(cm_r.right<=after.right+px(16)&&cm_r.top>=clover_rect.top);
+        /* Hover a submenu row -> submenu opens and stays open when cursor moves across main card left edge into sub_panel */
+        int sub_idx=-1;
+        for(int k=0;k<20;k++){
+            nova_clover_menu_test_hover(clover_menu,k);
+            if(IsWindowVisible(sm_h)){sub_idx=k;break;}
+        }
+        assert(sub_idx>=0&&IsWindowVisible(sm_h));
+        SendMessageW(cm_h,WM_MOUSEMOVE,0,MAKELPARAM(2,px(40)));
+        assert(IsWindowVisible(sm_h));
+        SendMessageW(sm_h,WM_MOUSEMOVE,0,MAKELPARAM(px(24),px(24)));
+        assert(IsWindowVisible(sm_h));
+        SendMessageW(cm_h,WM_KEYDOWN,VK_ESCAPE,0);assert(!IsWindowVisible(sm_h)&&nova_clover_menu_is_open(clover_menu));
         SendMessageW(cm_h,WM_KEYDOWN,VK_ESCAPE,0);assert(!nova_clover_menu_is_open(clover_menu));
         switch_workspace(2);assert(active_space==2);
-        puts("PASS Clover Menu, Apple Theme & 4-pane Files integration");
+
+        /* Verify Apple theme keeps top-right window controls (-, [], x) alongside Menu & utility controls & GDI safety */
+        apply_theme_settings(NOVA_THEME_APPLE,NOVA_COLOR_LIGHT,NOVA_ACCENT_DEFAULT,NOVA_DENSITY_STANDARD,TRUE,TRUE);
+        RECT tl_close,tl_min,tl_max,pin_rect;
+        GetWindowRect(close_button,&tl_close);GetWindowRect(minimize_button,&tl_min);GetWindowRect(maximize_button,&tl_max);
+        GetWindowRect(clover_button,&clover_rect);GetWindowRect(settings_button,&settings_rect);GetWindowRect(desktop_button,&desktop_rect);GetWindowRect(pin_button,&pin_rect);GetWindowRect(system_dashboard,&gauge_rect);
+        assert(gauge_rect.right<=clover_rect.left&&clover_rect.left<settings_rect.left&&settings_rect.left<desktop_rect.left&&desktop_rect.left<pin_rect.left);
+        assert(pin_rect.right<=tl_min.left&&tl_min.left<tl_max.left&&tl_max.left<tl_close.left);
+        apply_theme_settings(NOVA_THEME_APPLE,NOVA_COLOR_DARK,NOVA_ACCENT_DEFAULT,NOVA_DENSITY_STANDARD,TRUE,TRUE);
+        /* Verify centered Apple Dock fisheye magnification, non-overlap, empty-space guard & drag reorder */
+        switch_workspace(3);assert(active_space==3&&spaces[3].app_count>=2);
+        GetClientRect(nova_dock_hwnd(app_dock),&dock_rc);
+        assert(nova_dock_item_rect(app_dock,0,&item0_rc)&&nova_dock_item_rect(app_dock,1,&item1_rc));
+        assert(item0_rc.left>dock_rc.right/4);
+        SendMessageW(nova_dock_hwnd(app_dock),WM_MOUSEMOVE,0,MAKELPARAM(2,20));
+        nova_dock_get_stats(app_dock,&ds);assert(!ds.hovered);
+        nova_dock_test_hover(app_dock,(item0_rc.left+item0_rc.right)/2,(item0_rc.top+item0_rc.bottom)/2);
+        for(int f=0;f<15;f++)nova_dock_test_step(app_dock,0.016);
+        nova_dock_get_stats(app_dock,&ds);
+        assert(ds.hovered&&ds.overlay_visible&&ds.hover_index==0);
+        assert(nova_dock_item_scale(app_dock,0)>1.40&&nova_dock_item_scale(app_dock,1)>1.15);
+        assert(nova_dock_item_rect(app_dock,0,&item0_rc)&&nova_dock_item_rect(app_dock,1,&item1_rc));
+        assert(item0_rc.right<item1_rc.left);
+        Workspace apple_reorder_before=spaces[3];
+        LPARAM adp0=MAKELPARAM((item0_rc.left+item0_rc.right)/2,(item0_rc.top+item0_rc.bottom)/2);
+        LPARAM adp1=MAKELPARAM(item1_rc.right+6,(item1_rc.top+item1_rc.bottom)/2);
+        SendMessageW(nova_dock_hwnd(app_dock),WM_LBUTTONDOWN,MK_LBUTTON,adp0);
+        SendMessageW(nova_dock_hwnd(app_dock),WM_MOUSEMOVE,MK_LBUTTON,adp1);
+        nova_dock_test_step(app_dock,0.016);
+        SendMessageW(nova_dock_hwnd(app_dock),WM_LBUTTONUP,0,adp1);
+        assert(!wcscmp(spaces[3].apps[0].target,apple_reorder_before.apps[1].target)&&!wcscmp(spaces[3].apps[1].target,apple_reorder_before.apps[0].target));
+        spaces[3]=apple_reorder_before;assert(save_config());refresh_apps();
+        nova_dock_test_leave(app_dock);for(int f=0;f<30;f++)nova_dock_test_step(app_dock,0.016);
+        DWORD apple_gdi_before=GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);
+        for(int r=0;r<40;r++){
+            RedrawWindow(close_button,NULL,NULL,RDW_INVALIDATE|RDW_UPDATENOW);
+            RedrawWindow(launch_button,NULL,NULL,RDW_INVALIDATE|RDW_UPDATENOW);
+            RedrawWindow(clover_button,NULL,NULL,RDW_INVALIDATE|RDW_UPDATENOW);
+        }
+        assert(GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS)<=apple_gdi_before+2);
+        apply_theme_settings(NOVA_THEME_CLASSIC,NOVA_COLOR_DARK,NOVA_ACCENT_DEFAULT,NOVA_DENSITY_STANDARD,TRUE,TRUE);
+        GetWindowRect(close_button,&tl_close);GetWindowRect(settings_button,&settings_rect);
+        assert(settings_rect.right<=tl_close.left);
+        puts("PASS Clover Menu, Apple Theme traffic lights, Apple Dock magnification & 4-pane Files integration");
         file_manager_close();DestroyWindow(window);DeleteFileW(fm_settings);OleUninitialize();puts("PASS window control integration");
     }
     store_close();{const char *events[]={"event=collection_saved","event=command_result","event=dispatch_result"};check_diagnostics(dir,events,3);}

@@ -11,7 +11,7 @@ HICON shell_icon_sized(const wchar_t *path, int size){
     if(!system)return NULL;
     if(size>32){
         IImageList *image_list=NULL;
-        int list_id=size>48?SHIL_JUMBO:SHIL_EXTRALARGE;
+        int list_id=size>64?SHIL_JUMBO:SHIL_EXTRALARGE;
         if(SUCCEEDED(SHGetImageList(list_id,&NOVA_IID_IImageList,(void**)&image_list))&&image_list){
             HICON sized=NULL;
             HRESULT hr=IImageList_GetIcon(image_list,info.iIcon,ILD_NORMAL,&sized);

@@ -106,6 +106,13 @@ typedef struct NovaTokens {
     COLORREF close_hot;
     COLORREF terminal_bg;
     COLORREF terminal_fg;
+    COLORREF titlebar_bottom;
+    COLORREF pane_header;
+    COLORREF pane_header_bottom;
+    COLORREF pane_header_inactive;
+    COLORREF tab_track;
+    COLORREF tab_active_bg;
+    COLORREF glass_highlight;
     int titlebar_h;
     int actionbar_h;
     int dock_radius;
@@ -194,24 +201,31 @@ static inline NovaTokens nova_tokens_for(int style, BOOL light, int accent_prese
 
     if (t.is_apple) {
         if (light) {
-            t.bg = RGB(238, 241, 246);
+            t.bg = RGB(236, 238, 242);
             t.panel = RGB(255, 255, 255);
-            t.titlebar = RGB(246, 248, 251);
-            t.input = RGB(244, 246, 250);
+            t.titlebar = RGB(250, 251, 253);
+            t.titlebar_bottom = RGB(238, 240, 245);
+            t.pane_header = RGB(251, 251, 253);
+            t.pane_header_bottom = RGB(242, 243, 247);
+            t.pane_header_inactive = RGB(243, 244, 247);
+            t.tab_track = RGB(232, 234, 239);
+            t.tab_active_bg = RGB(255, 255, 255);
+            t.input = RGB(238, 240, 245);
             t.text = RGB(29, 29, 31);
-            t.muted = RGB(110, 110, 115);
-            t.hover = RGB(232, 238, 247);
+            t.muted = RGB(110, 112, 118);
+            t.hover = RGB(228, 233, 242);
             t.active_row = RGB(226, 238, 255);
-            t.button = RGB(245, 247, 251);
-            t.button_disabled = RGB(236, 239, 244);
-            t.border = RGB(220, 226, 235);
-            t.gauge_track = RGB(226, 230, 238);
-            t.disabled = RGB(168, 172, 180);
-            t.popup = RGB(252, 253, 255);
-            t.dock_bg = RGB(250, 251, 254);
-            t.dock_hover_bg = RGB(253, 254, 255);
+            t.button = RGB(255, 255, 255);
+            t.button_disabled = RGB(240, 242, 246);
+            t.border = RGB(208, 212, 220);
+            t.gauge_track = RGB(224, 228, 236);
+            t.disabled = RGB(166, 170, 178);
+            t.popup = RGB(249, 250, 252);
+            t.dock_bg = RGB(240, 242, 247);
+            t.dock_hover_bg = RGB(251, 252, 255);
+            t.glass_highlight = RGB(255, 255, 255);
             t.primary_text = RGB(255, 255, 255);
-            t.tab_inactive_text = RGB(92, 96, 104);
+            t.tab_inactive_text = RGB(96, 100, 108);
             t.drag_ghost = RGB(222, 232, 246);
             t.drag_marker = t.accent;
             t.danger_fill = RGB(215, 58, 50);
@@ -219,24 +233,31 @@ static inline NovaTokens nova_tokens_for(int style, BOOL light, int accent_prese
             t.terminal_bg = RGB(28, 30, 34);
             t.terminal_fg = RGB(242, 244, 248);
         } else {
-            t.bg = RGB(26, 27, 30);
-            t.panel = RGB(38, 39, 43);
-            t.titlebar = RGB(33, 34, 38);
-            t.input = RGB(28, 29, 33);
+            t.bg = RGB(20, 21, 24);
+            t.panel = RGB(32, 32, 32);
+            t.titlebar = RGB(48, 49, 54);
+            t.titlebar_bottom = RGB(39, 40, 44);
+            t.pane_header = RGB(45, 46, 51);
+            t.pane_header_bottom = RGB(38, 39, 43);
+            t.pane_header_inactive = RGB(36, 37, 41);
+            t.tab_track = RGB(27, 28, 32);
+            t.tab_active_bg = RGB(64, 66, 73);
+            t.input = RGB(26, 27, 30);
             t.text = RGB(245, 245, 247);
-            t.muted = RGB(152, 152, 159);
-            t.hover = RGB(54, 56, 62);
+            t.muted = RGB(152, 154, 162);
+            t.hover = RGB(58, 60, 67);
             t.active_row = RGB(30, 56, 88);
-            t.button = RGB(48, 50, 56);
+            t.button = RGB(52, 54, 61);
             t.button_disabled = RGB(34, 35, 39);
             t.border = RGB(62, 64, 71);
             t.gauge_track = RGB(52, 54, 60);
             t.disabled = RGB(105, 107, 114);
-            t.popup = RGB(44, 45, 50);
-            t.dock_bg = RGB(42, 43, 48);
-            t.dock_hover_bg = RGB(48, 49, 55);
+            t.popup = RGB(42, 43, 49);
+            t.dock_bg = RGB(40, 42, 48);
+            t.dock_hover_bg = RGB(58, 60, 68);
+            t.glass_highlight = RGB(126, 130, 142);
             t.primary_text = RGB(255, 255, 255);
-            t.tab_inactive_text = RGB(152, 152, 159);
+            t.tab_inactive_text = RGB(152, 154, 162);
             t.drag_ghost = RGB(44, 62, 86);
             t.drag_marker = t.accent;
             t.danger_fill = RGB(210, 58, 52);
@@ -248,16 +269,22 @@ static inline NovaTokens nova_tokens_for(int style, BOOL light, int accent_prese
         t.actionbar_h = density == NOVA_DENSITY_COMPACT ? 50 : density == NOVA_DENSITY_COMFORTABLE ? 62 : 56;
         t.dock_radius = 16;
         t.menu_radius = 12;
-        t.pane_radius = 10;
-        t.button_radius = 8;
-        t.pane_gap = density == NOVA_DENSITY_COMPACT ? 4 : density == NOVA_DENSITY_COMFORTABLE ? 8 : 6;
-        t.dock_alpha = translucent ? 236 : 255;
-        t.menu_alpha = translucent ? 244 : 255;
+        t.pane_radius = 12;
+        t.button_radius = 7;
+        t.pane_gap = density == NOVA_DENSITY_COMPACT ? 5 : density == NOVA_DENSITY_COMFORTABLE ? 9 : 7;
+        t.dock_alpha = translucent ? 228 : 255;
+        t.menu_alpha = translucent ? 242 : 255;
     } else {
         if (light) {
             t.bg = RGB(237, 233, 224);
             t.panel = RGB(250, 248, 244);
             t.titlebar = RGB(229, 224, 213);
+            t.titlebar_bottom = t.titlebar;
+            t.pane_header = t.panel;
+            t.pane_header_bottom = t.panel;
+            t.pane_header_inactive = t.panel;
+            t.tab_track = t.panel;
+            t.tab_active_bg = RGB(227, 239, 234);
             t.input = RGB(255, 255, 255);
             t.text = RGB(28, 27, 24);
             t.muted = RGB(110, 106, 97);
@@ -271,6 +298,7 @@ static inline NovaTokens nova_tokens_for(int style, BOOL light, int accent_prese
             t.popup = RGB(252, 250, 246);
             t.dock_bg = RGB(247, 244, 238);
             t.dock_hover_bg = RGB(252, 250, 246);
+            t.glass_highlight = t.border;
             t.primary_text = RGB(250, 249, 246);
             t.tab_inactive_text = RGB(58, 66, 63);
             t.drag_ghost = RGB(214, 220, 214);
@@ -283,6 +311,12 @@ static inline NovaTokens nova_tokens_for(int style, BOOL light, int accent_prese
             t.bg = RGB(11, 13, 17);
             t.panel = RGB(19, 22, 30);
             t.titlebar = RGB(14, 17, 23);
+            t.titlebar_bottom = t.titlebar;
+            t.pane_header = t.panel;
+            t.pane_header_bottom = t.panel;
+            t.pane_header_inactive = t.panel;
+            t.tab_track = t.panel;
+            t.tab_active_bg = RGB(33, 26, 24);
             t.input = RGB(10, 12, 16);
             t.text = RGB(243, 245, 248);
             t.muted = RGB(126, 135, 153);
@@ -296,6 +330,7 @@ static inline NovaTokens nova_tokens_for(int style, BOOL light, int accent_prese
             t.popup = RGB(22, 26, 35);
             t.dock_bg = RGB(20, 24, 33);
             t.dock_hover_bg = RGB(24, 28, 38);
+            t.glass_highlight = t.border;
             t.primary_text = RGB(255, 255, 255);
             t.tab_inactive_text = t.muted;
             t.drag_ghost = RGB(30, 45, 60);
@@ -404,6 +439,9 @@ static inline COLORREF nova_theme_danger_edge(void) { return nova_tokens().dange
 static inline COLORREF nova_theme_close_hot(void) { return nova_tokens().close_hot; }
 static inline COLORREF nova_theme_terminal_bg(void) { return nova_tokens().terminal_bg; }
 static inline COLORREF nova_theme_terminal_fg(void) { return nova_tokens().terminal_fg; }
+static inline COLORREF nova_theme_pane_header(void) { return nova_tokens().pane_header; }
+static inline COLORREF nova_theme_tab_track(void) { return nova_tokens().tab_track; }
+static inline COLORREF nova_theme_tab_active_bg(void) { return nova_tokens().tab_active_bg; }
 
 static inline void nova_draw_rounded_box(HDC dc, RECT rect, int radius, COLORREF parent_bg, COLORREF fill, COLORREF border, BOOL has_border) {
     HBRUSH parent_brush = CreateSolidBrush(parent_bg);
@@ -545,15 +583,51 @@ static inline void nova_apply_uxtheme_mode(BOOL light) {
     if (!uxtheme) return;
     typedef int (WINAPI *SetPreferredAppModeFn)(int);
     typedef void (WINAPI *RefreshImmersiveColorPolicyStateFn)(void);
+    typedef void (WINAPI *FlushMenuThemesFn)(void);
     SetPreferredAppModeFn set_mode = (SetPreferredAppModeFn)(void *)GetProcAddress(uxtheme, MAKEINTRESOURCEA(135));
     RefreshImmersiveColorPolicyStateFn refresh_policy = (RefreshImmersiveColorPolicyStateFn)(void *)GetProcAddress(uxtheme, MAKEINTRESOURCEA(104));
+    FlushMenuThemesFn flush_menus = (FlushMenuThemesFn)(void *)GetProcAddress(uxtheme, MAKEINTRESOURCEA(136));
     /* 2 = ForceDark, 3 = ForceLight on Win10 1903+ / Win11; no-op on Win7. */
     if (set_mode) set_mode(light ? 3 : 2);
     if (refresh_policy) refresh_policy();
+    if (flush_menus) flush_menus();
+}
+
+static inline void nova_apply_custom_frame_chrome(HWND hwnd) {
+    if (!hwnd || !IsWindow(hwnd)) return;
+    /* Do NOT call AllowDarkModeForWindow on custom-WM_NCCALCSIZE frameless-caption windows:
+       on Windows 10, uxtheme's dark titlebar hook paints an unclickable phantom native -[]x bar above the client area. */
+    HMODULE dwm = GetModuleHandleW(L"dwmapi.dll");
+    if (!dwm) dwm = LoadLibraryW(L"dwmapi.dll");
+    if (!dwm) return;
+    typedef HRESULT (WINAPI *DwmSetWindowAttributeFn)(HWND, DWORD, LPCVOID, DWORD);
+    DwmSetWindowAttributeFn set_attr = (DwmSetWindowAttributeFn)(void *)GetProcAddress(dwm, "DwmSetWindowAttribute");
+    if (set_attr) {
+        COLORREF border = nova_theme_border();
+        DWORD corner = 2; /* DWMWCP_ROUND on Win11; ignored on Win10/7 */
+        set_attr(hwnd, 33, &corner, sizeof(corner));
+        set_attr(hwnd, 34, &border, sizeof(border));
+    }
+    /* Extend 1px bottom margin so Win10/11 keeps crisp DWM drop shadow around frameless restored windows
+       without touching the top 0px non-client edge. */
+    typedef struct NovaMargins { int cxLeftWidth, cxRightWidth, cyTopHeight, cyBottomHeight; } NovaMargins;
+    typedef HRESULT (WINAPI *DwmExtendFrameFn)(HWND, const NovaMargins *);
+    DwmExtendFrameFn extend_frame = (DwmExtendFrameFn)(void *)GetProcAddress(dwm, "DwmExtendFrameIntoClientArea");
+    if (extend_frame) {
+        NovaMargins m = { 0, 0, 0, 1 };
+        extend_frame(hwnd, &m);
+    }
 }
 
 static inline void nova_apply_window_chrome(HWND hwnd) {
     if (!hwnd || !IsWindow(hwnd)) return;
+    HMODULE uxtheme = GetModuleHandleW(L"uxtheme.dll");
+    if (!uxtheme) uxtheme = LoadLibraryW(L"uxtheme.dll");
+    if (uxtheme) {
+        typedef BOOL (WINAPI *AllowDarkModeForWindowFn)(HWND, BOOL);
+        AllowDarkModeForWindowFn allow_dark = (AllowDarkModeForWindowFn)(void *)GetProcAddress(uxtheme, MAKEINTRESOURCEA(133));
+        if (allow_dark) allow_dark(hwnd, !nova_light_theme);
+    }
     HMODULE dwm = GetModuleHandleW(L"dwmapi.dll");
     if (!dwm) dwm = LoadLibraryW(L"dwmapi.dll");
     if (!dwm) return;
@@ -567,6 +641,8 @@ static inline void nova_apply_window_chrome(HWND hwnd) {
     COLORREF caption = nova_theme_titlebar();
     COLORREF text = nova_theme_text();
     COLORREF border = nova_theme_border();
+    DWORD corner = 2; /* DWMWCP_ROUND on Win11; ignored on Win10/7 */
+    set_attr(hwnd, 33, &corner, sizeof(corner));
     set_attr(hwnd, 35, &caption, sizeof(caption));
     set_attr(hwnd, 36, &text, sizeof(text));
     set_attr(hwnd, 34, &border, sizeof(border));

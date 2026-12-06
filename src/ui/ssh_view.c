@@ -23,6 +23,8 @@
 #include "../platform/ssh_credentials.h"
 #include "../i18n.h"
 #include "../theme.h"
+#include "popup_menu.h"
+#include "themed_ui.h"
 
 #define VIEW_CLASS L"NovaSshView"
 #define DONE (WM_APP+80)
@@ -43,18 +45,37 @@ static LRESULT CALLBACK ssh_button_proc(HWND h,UINT msg,WPARAM wp,LPARAM lp,UINT
     return DefSubclassProc(h,msg,wp,lp);
 }
 static LRESULT draw_ssh_button(DRAWITEMSTRUCT *draw){
-    BOOL selected=(draw->itemState&ODS_SELECTED)||GetPropW(draw->hwndItem,L"NovaSelected")!=NULL;
+    if(draw->CtlType==ODT_LISTBOX){
+        wchar_t label[SSH_NAME_CAP]=L"";
+        if(draw->itemID!=(UINT)-1)SendMessageW(draw->hwndItem,LB_GETTEXT,draw->itemID,(LPARAM)label);
+        nova_ui_draw_listbox_item(draw,ssh_dpi(),(HFONT)SendMessageW(draw->hwndItem,WM_GETFONT,0,0),label,nova_theme_panel());
+        return TRUE;
+    }
+    BOOL selected=(draw->itemState&ODS_SELECTED)!=0||GetPropW(draw->hwndItem,L"NovaSelected")!=NULL;
+    BOOL pressed=(draw->itemState&ODS_SELECTED)!=0;
     BOOL disabled=(draw->itemState&ODS_DISABLED)!=0;
     BOOL primary=(draw->CtlID==S_CONNECT||draw->CtlID==IDOK);
+    BOOL is_seg=(draw->CtlID==V_FILES||draw->CtlID==V_TERMINAL);
     BOOL hot=ssh_hot_button==draw->hwndItem&&!disabled;
-    COLORREF color=disabled?nova_theme_button_disabled():(selected||primary)?(hot||(draw->itemState&ODS_SELECTED)?nova_theme_accent_hot():nova_theme_accent()):hot?nova_theme_hover():nova_theme_button();
-    nova_draw_rounded_box(draw->hDC,draw->rcItem,dpi_scale(6),nova_theme_panel(),color,nova_theme_border(),!selected&&!primary);
-    SetBkMode(draw->hDC,TRANSPARENT);SetTextColor(draw->hDC,disabled?nova_theme_disabled():(selected||primary)?nova_theme_primary_text():nova_theme_text());HFONT font=(HFONT)SendMessageW(draw->hwndItem,WM_GETFONT,0,0),old=SelectObject(draw->hDC,font);wchar_t text[128];GetWindowTextW(draw->hwndItem,text,128);RECT r=draw->rcItem;DrawTextW(draw->hDC,text,-1,&r,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);if(draw->itemState&ODS_FOCUS){InflateRect(&r,-3,-3);DrawFocusRect(draw->hDC,&r);}SelectObject(draw->hDC,old);return TRUE;
+    HFONT font=(HFONT)SendMessageW(draw->hwndItem,WM_GETFONT,0,0);
+    wchar_t text[128]=L"";GetWindowTextW(draw->hwndItem,text,128);
+    COLORREF pbg=nova_ui_get_parent_bg(draw->hwndItem,nova_theme_panel());
+    if(is_seg){
+        nova_ui_draw_segmented_button(draw->hDC,draw->rcItem,ssh_dpi(),font,text,pbg,selected,hot,pressed,disabled,(draw->itemState&ODS_FOCUS)!=0);
+    }else{
+        nova_ui_draw_button(draw->hDC,draw->rcItem,ssh_dpi(),font,text,pbg,primary,selected&&!pressed,hot,pressed,disabled,(draw->itemState&ODS_FOCUS)!=0);
+    }
+    return TRUE;
 }
 static HWND control(HWND parent,const wchar_t *cls,const wchar_t *name,DWORD style,int id,int x,int y,int w,int h,HFONT font){
-    if(!lstrcmpW(cls,L"BUTTON"))style=(style&~BS_TYPEMASK)|BS_OWNERDRAW;
+    BOOL is_button=!lstrcmpW(cls,L"BUTTON");
+    BOOL is_edit=!lstrcmpW(cls,L"EDIT");
+    if(is_button)style=(style&~BS_TYPEMASK)|BS_OWNERDRAW;
     HWND window=CreateWindowExW(0,cls,name,WS_CHILD|WS_VISIBLE|style,dpi_scale(x),dpi_scale(y),dpi_scale(w),dpi_scale(h),parent,(HMENU)(INT_PTR)id,GetModuleHandleW(NULL),NULL);
-    SendMessageW(window,WM_SETFONT,(WPARAM)font,TRUE);SetWindowTheme(window,nova_light_theme?L"Explorer":L"DarkMode_Explorer",NULL);if(!lstrcmpW(cls,L"BUTTON"))SetWindowSubclass(window,ssh_button_proc,1,0);return window;
+    SendMessageW(window,WM_SETFONT,(WPARAM)font,TRUE);SetWindowTheme(window,nova_light_theme?L"Explorer":L"DarkMode_Explorer",NULL);
+    if(is_button)SetWindowSubclass(window,ssh_button_proc,1,0);
+    if(is_edit)nova_ui_subclass_edit_focus(window);
+    return window;
 }
 static void center_dialog(HWND h,int width,int height){
     RECT area;SystemParametersInfoW(SPI_GETWORKAREA,0,&area,0);width=min(dpi_scale(width),area.right-area.left);height=min(dpi_scale(height),area.bottom-area.top);
@@ -63,12 +84,12 @@ static void center_dialog(HWND h,int width,int height){
 }
 typedef struct ServerDialog {
     SshServers servers;SshLogin *out;int selected;BOOL fixed,loading_fields,loaded_login;
-    const SshCredentialStore *credential_store;HFONT font;HBRUSH brush;
+    const SshCredentialStore *credential_store;HFONT font;HBRUSH brush,bg_brush,input_brush;
 } ServerDialog;
 enum { SERVER_SAVE_OK,SERVER_SAVE_CONFIG_ERROR,SERVER_SAVE_LOGIN_ERROR,SERVER_SAVE_ROLLBACK_ERROR };
 static void credential_error(HWND h,DWORD error){
     wchar_t text[256];swprintf(text,256,nova_text(L"无法保存或清除本机登录信息（Windows 错误 %lu）。请重试。",L"Unable to save or clear local login details (Windows error %lu). Try again."),(unsigned long)error);
-    MessageBoxW(h,text,nova_text(L"SSH 登录信息",L"SSH login details"),MB_OK|MB_ICONERROR);
+    nova_message_box(h,text,nova_text(L"SSH 登录信息",L"SSH login details"),MB_OK|MB_ICONERROR);
 }
 static int persist_server_change(ServerDialog *d,const SshServers *next,const SshLogin *login,int64_t removed_id,DWORD *error){
     *error=0;
@@ -90,8 +111,8 @@ static BOOL save_result(HWND h,int result,DWORD error){
     if(result==SERVER_SAVE_LOGIN_ERROR)credential_error(h,error);
     else if(result==SERVER_SAVE_ROLLBACK_ERROR){
         wchar_t text[768];swprintf(text,768,nova_text(L"%ls\n\n原登录信息恢复失败（Windows 错误 %lu），请重新保存此服务器的登录信息。",L"%ls\n\nPrevious login details could not be restored (Windows error %lu). Save this server's login details again."),store_error(),(unsigned long)error);
-        MessageBoxW(h,text,nova_text(L"SSH 保存失败",L"SSH save failed"),MB_OK|MB_ICONERROR);
-    }else MessageBoxW(h,store_error(),L"NOVA Desktop",MB_OK|MB_ICONWARNING);
+        nova_message_box(h,text,nova_text(L"SSH 保存失败",L"SSH save failed"),MB_OK|MB_ICONERROR);
+    }else nova_message_box(h,store_error(),L"NOVA Desktop",MB_OK|MB_ICONWARNING);
     return FALSE;
 }
 static void server_list(HWND h,ServerDialog *d){
@@ -127,21 +148,31 @@ static BOOL save_server(HWND h,ServerDialog *d){
 static INT_PTR CALLBACK server_proc(HWND h,UINT message,WPARAM wp,LPARAM lp){
     ServerDialog *d=(ServerDialog*)GetWindowLongPtrW(h,DWLP_USER);
     if(message==WM_INITDIALOG){d=(ServerDialog*)lp;SetWindowLongPtrW(h,DWLP_USER,(LONG_PTR)d);center_dialog(h,800,594);SetWindowTextW(h,nova_text(L"服务器管理 · SSH / SFTP",L"Servers · SSH / SFTP"));
-        d->brush=CreateSolidBrush(nova_theme_panel());d->font=nova_create_ui_font(ssh_dpi(),14,FW_NORMAL);
-        control(h,L"LISTBOX",nova_text(L"已保存服务器",L"Saved servers"),WS_TABSTOP|WS_VSCROLL|LBS_NOTIFY|LBS_NOINTEGRALHEIGHT,S_LIST,16,18,192,414,d->font);
-        control(h,L"BUTTON",nova_text(L"新建",L"New"),WS_TABSTOP,S_NEW,16,446,90,32,d->font);control(h,L"BUTTON",nova_text(L"移除",L"Remove"),WS_TABSTOP,S_REMOVE,116,446,92,32,d->font);
+        NovaTokens tok=nova_tokens();
+        d->brush=CreateSolidBrush(tok.panel);d->bg_brush=CreateSolidBrush(tok.bg);d->input_brush=CreateSolidBrush(tok.input);
+        d->font=nova_create_ui_font(ssh_dpi(),14,FW_NORMAL);
+        HWND slist=control(h,L"LISTBOX",nova_text(L"已保存服务器",L"Saved servers"),WS_TABSTOP|WS_VSCROLL|LBS_NOTIFY|LBS_OWNERDRAWFIXED|LBS_HASSTRINGS|LBS_NOINTEGRALHEIGHT,S_LIST,16,18,192,414,d->font);
+        SendMessageW(slist,LB_SETITEMHEIGHT,0,dpi_scale(30));
+        HWND b_new=control(h,L"BUTTON",nova_text(L"新建",L"New"),WS_TABSTOP,S_NEW,16,446,90,32,d->font);
+        HWND b_rem=control(h,L"BUTTON",nova_text(L"移除",L"Remove"),WS_TABSTOP,S_REMOVE,116,446,92,32,d->font);
+        nova_ui_set_parent_bg(b_new,tok.bg);nova_ui_set_parent_bg(b_rem,tok.bg);
         const int ids[]={S_NAME,S_HOST,S_PORT,S_USER,S_DIR,S_KEY,S_SECRET};const wchar_t *labels[]={nova_text(L"名称",L"Name"),nova_text(L"主机",L"Host"),nova_text(L"端口",L"Port"),nova_text(L"用户名",L"Username"),nova_text(L"初始目录",L"Initial directory"),nova_text(L"私钥文件（不选 .pub；留空用密码）",L"Private key (not .pub; empty: password)"),nova_text(L"密码 / 私钥口令（本机保存）",L"Password / key passphrase (saved locally)")};
         const int caps[]={SSH_NAME_CAP,256,6,128,SSH_PATH_CAP,MAX_PATH,512};
-        for(int i=0;i<7;i++){int y=16+i*61;control(h,L"STATIC",labels[i],0,5400+i,230,y,530,22,d->font);HWND edit=control(h,L"EDIT",L"",WS_TABSTOP|ES_AUTOHSCROLL|(ids[i]==S_SECRET?ES_PASSWORD:0),ids[i],230,y+24,ids[i]==S_KEY?440:530,30,d->font);SendMessageW(edit,EM_SETLIMITTEXT,caps[i]-1,0);SendMessageW(edit,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELPARAM(dpi_scale(8),dpi_scale(8)));}
-        control(h,L"BUTTON",nova_text(L"浏览…",L"Browse…"),WS_TABSTOP,S_KEY_PICK,680,16+5*61+24,80,30,d->font);
-        control(h,L"STATIC",L"",0,5410,230,451,530,42,d->font);
-        control(h,L"BUTTON",nova_text(L"保存",L"Save"),WS_TABSTOP,S_SAVE,464,505,90,34,d->font);control(h,L"BUTTON",nova_text(L"连接",L"Connect"),WS_TABSTOP|BS_DEFPUSHBUTTON,S_CONNECT,564,505,90,34,d->font);control(h,L"BUTTON",nova_text(L"关闭",L"Close"),WS_TABSTOP,IDCANCEL,664,505,96,34,d->font);
-        control(h,L"BUTTON",nova_text(L"清除登录信息",L"Forget login"),WS_TABSTOP,S_FORGET,16,505,192,34,d->font);
+        for(int i=0;i<7;i++){int y=18+i*61;control(h,L"STATIC",labels[i],0,5400+i,232,y,526,22,d->font);HWND edit=control(h,L"EDIT",L"",WS_TABSTOP|ES_AUTOHSCROLL|(ids[i]==S_SECRET?ES_PASSWORD:0),ids[i],232,y+24,ids[i]==S_KEY?436:526,30,d->font);SendMessageW(edit,EM_SETLIMITTEXT,caps[i]-1,0);SendMessageW(edit,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELPARAM(dpi_scale(8),dpi_scale(8)));}
+        HWND b_pick=control(h,L"BUTTON",nova_text(L"浏览…",L"Browse…"),WS_TABSTOP,S_KEY_PICK,678,18+5*61+24,80,30,d->font);
+        nova_ui_set_parent_bg(b_pick,tok.is_apple?tok.panel:tok.bg);
+        control(h,L"STATIC",L"",0,5410,232,451,526,42,d->font);
+        HWND b_save=control(h,L"BUTTON",nova_text(L"保存",L"Save"),WS_TABSTOP,S_SAVE,464,508,90,34,d->font);
+        HWND b_conn=control(h,L"BUTTON",nova_text(L"连接",L"Connect"),WS_TABSTOP|BS_DEFPUSHBUTTON,S_CONNECT,564,508,90,34,d->font);
+        HWND b_canc=control(h,L"BUTTON",nova_text(L"关闭",L"Close"),WS_TABSTOP,IDCANCEL,664,508,96,34,d->font);
+        HWND b_forg=control(h,L"BUTTON",nova_text(L"清除登录信息",L"Forget login"),WS_TABSTOP,S_FORGET,16,508,192,34,d->font);
+        nova_ui_set_parent_bg(b_save,tok.bg);nova_ui_set_parent_bg(b_conn,tok.bg);nova_ui_set_parent_bg(b_canc,tok.bg);nova_ui_set_parent_bg(b_forg,tok.bg);
         if(!d->servers.count&&!d->fixed){d->servers.count=1;d->selected=0;SshServer *s=&d->servers.items[0];s->id=store_new_id();s->port=22;lstrcpyW(s->name,nova_text(L"服务器 1",L"Server 1"));lstrcpyW(s->directory,L"/");}
         EnableWindow(GetDlgItem(h,S_LIST),!d->fixed);server_fields(h,d);return TRUE;
     }
     if(!d)return FALSE;
     switch(message){
+    case WM_MEASUREITEM:if(((MEASUREITEMSTRUCT*)lp)->CtlType==ODT_LISTBOX){((MEASUREITEMSTRUCT*)lp)->itemHeight=dpi_scale(30);return TRUE;}break;
     case WM_DRAWITEM:return draw_ssh_button((DRAWITEMSTRUCT*)lp);
     case WM_COMMAND:
         if(HIWORD(wp)==EN_CHANGE&&!d->loading_fields&&d->loaded_login&&(LOWORD(wp)==S_HOST||LOWORD(wp)==S_PORT||LOWORD(wp)==S_USER)){
@@ -152,72 +183,102 @@ static INT_PTR CALLBACK server_proc(HWND h,UINT message,WPARAM wp,LPARAM lp){
         case S_NEW:if(d->servers.count<SSH_SERVER_LIMIT&&save_server(h,d)){d->selected=d->servers.count++;SshServer *s=&d->servers.items[d->selected];ZeroMemory(s,sizeof(*s));s->id=store_new_id();s->port=22;swprintf(s->name,SSH_NAME_CAP,nova_text(L"服务器 %d",L"Server %d"),d->servers.count);lstrcpyW(s->directory,L"/");server_fields(h,d);}return TRUE;
         case S_SAVE:save_server(h,d);return TRUE;
         case S_FORGET:if(d->selected>=0){DWORD error=0;if(ssh_credentials_delete(d->servers.items[d->selected].id,&error,d->credential_store)){d->loaded_login=FALSE;SetDlgItemTextW(h,S_SECRET,L"");SetDlgItemTextW(h,S_KEY,L"");SetDlgItemTextW(h,5410,nova_text(L"已清除本机登录信息，下次连接需重新填写。",L"Local login details cleared. Enter them again to reconnect."));}else credential_error(h,error);}return TRUE;
-        case S_REMOVE:if(d->selected>=0){wchar_t prompt[256];swprintf(prompt,256,nova_text(L"移除服务器「%ls」及本机登录信息？\n服务器上的文件不会被删除。",L"Remove server \"%ls\" and its local login details?\nNo server files will be deleted."),d->servers.items[d->selected].name);if(MessageBoxW(h,prompt,L"NOVA Desktop",MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)==IDYES){
+        case S_REMOVE:if(d->selected>=0){wchar_t prompt[256];swprintf(prompt,256,nova_text(L"移除服务器「%ls」及本机登录信息？\n服务器上的文件不会被删除。",L"Remove server \"%ls\" and its local login details?\nNo server files will be deleted."),d->servers.items[d->selected].name);if(nova_message_box(h,prompt,L"NOVA Desktop",MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)==IDYES){
             SshServers *next=malloc(sizeof(*next));if(!next)return TRUE;*next=d->servers;memmove(&next->items[d->selected],&next->items[d->selected+1],(size_t)(next->count-d->selected-1)*sizeof(SshServer));next->count--;
             DWORD error=0;int result=persist_server_change(d,next,NULL,d->servers.items[d->selected].id,&error);
             if(save_result(h,result,error)){d->selected=next->count?min(d->selected,next->count-1):-1;server_fields(h,d);}free(next);}}return TRUE;
         case S_KEY_PICK:{wchar_t path[MAX_PATH]=L"";OPENFILENAMEW dialog={0};dialog.lStructSize=sizeof(dialog);dialog.hwndOwner=h;dialog.lpstrFile=path;dialog.nMaxFile=MAX_PATH;dialog.Flags=OFN_FILEMUSTEXIST|OFN_NOCHANGEDIR;dialog.lpstrTitle=nova_text(L"选择 SSH 私钥",L"Select SSH private key");if(GetOpenFileNameW(&dialog))SetDlgItemTextW(h,S_KEY,path);return TRUE;}
         case IDOK:case S_CONNECT:
             GetDlgItemTextW(h,S_SECRET,d->out->secret,512);GetDlgItemTextW(h,S_KEY,d->out->key_file,MAX_PATH);
-            if(!d->out->secret[0]&&!d->out->key_file[0]){MessageBoxW(h,nova_text(L"请填写服务器账号的登录密码，或选择 SSH 私钥。只填写主机和用户名无法完成登录。",L"Enter the server account password or select an SSH private key. A host and username alone cannot complete login."),nova_text(L"需要 SSH 登录凭据",L"SSH login credentials required"),MB_OK|MB_ICONWARNING);SetFocus(GetDlgItem(h,S_SECRET));return TRUE;}
+            if(!d->out->secret[0]&&!d->out->key_file[0]){nova_message_box(h,nova_text(L"请填写服务器账号的登录密码，或选择 SSH 私钥。只填写主机和用户名无法完成登录。",L"Enter the server account password or select an SSH private key. A host and username alone cannot complete login."),nova_text(L"需要 SSH 登录凭据",L"SSH login credentials required"),MB_OK|MB_ICONWARNING);SetFocus(GetDlgItem(h,S_SECRET));return TRUE;}
             if(d->selected>=0&&save_server(h,d)){d->out->server=d->servers.items[d->selected];EndDialog(h,IDOK);}return TRUE;
         case IDCANCEL:EndDialog(h,IDCANCEL);return TRUE;
         }break;
     case DM_GETDEFID:SetWindowLongPtrW(h,DWLP_MSGRESULT,MAKELRESULT(S_CONNECT,DC_HASDEFID));return TRUE;
+    case WM_ERASEBKGND:{RECT r;GetClientRect(h,&r);FillRect((HDC)wp,&r,d->bg_brush?d->bg_brush:d->brush);return TRUE;}
     case WM_PAINT:{
         PAINTSTRUCT ps;HDC dc=BeginPaint(h,&ps);
-        const int framed[]={S_LIST,S_NAME,S_HOST,S_PORT,S_USER,S_DIR,S_KEY,S_SECRET};
-        for(unsigned i=0;i<sizeof(framed)/sizeof(framed[0]);i++){HWND c=GetDlgItem(h,framed[i]);if(c){RECT cr;GetWindowRect(c,&cr);MapWindowPoints(NULL,h,(POINT*)&cr,2);InflateRect(&cr,2,2);nova_frame_rounded(dc,cr,dpi_scale(6),nova_theme_border());}}
+        NovaTokens tok=nova_tokens();
+        int cur_dpi=ssh_dpi();
+        if(tok.is_apple){
+            RECT card={dpi_scale(220),dpi_scale(10),dpi_scale(774),dpi_scale(498)};
+            nova_ui_draw_card(dc,card,cur_dpi,tok.bg);
+        }
+        nova_ui_draw_input_frame(dc,h,GetDlgItem(h,S_LIST),cur_dpi,tok.bg,tok.panel);
+        COLORREF edit_pbg=tok.is_apple?tok.panel:tok.bg;
+        const int framed[]={S_NAME,S_HOST,S_PORT,S_USER,S_DIR,S_KEY,S_SECRET};
+        for(unsigned i=0;i<sizeof(framed)/sizeof(framed[0]);i++)nova_ui_draw_input_frame(dc,h,GetDlgItem(h,framed[i]),cur_dpi,edit_pbg,tok.input);
         EndPaint(h,&ps);return TRUE;
     }
-    case WM_CTLCOLORDLG:return (INT_PTR)d->brush;
-    case WM_CTLCOLORSTATIC:SetTextColor((HDC)wp,GetDlgCtrlID((HWND)lp)==5410?nova_theme_muted():nova_theme_text());SetBkColor((HDC)wp,nova_theme_panel());return (INT_PTR)d->brush;
-    case WM_CTLCOLOREDIT:case WM_CTLCOLORLISTBOX:SetTextColor((HDC)wp,nova_theme_text());SetBkColor((HDC)wp,nova_theme_panel());return (INT_PTR)d->brush;
+    case WM_CTLCOLORDLG:return (INT_PTR)(d->bg_brush?d->bg_brush:d->brush);
+    case WM_CTLCOLORSTATIC:{
+        NovaTokens tok=nova_tokens();
+        SetTextColor((HDC)wp,GetDlgCtrlID((HWND)lp)==5410?tok.muted:tok.text);
+        SetBkColor((HDC)wp,tok.is_apple?tok.panel:tok.bg);
+        return (INT_PTR)(tok.is_apple?d->brush:(d->bg_brush?d->bg_brush:d->brush));
+    }
+    case WM_CTLCOLOREDIT:SetTextColor((HDC)wp,nova_theme_text());SetBkColor((HDC)wp,nova_theme_input());return (INT_PTR)(d->input_brush?d->input_brush:d->brush);
+    case WM_CTLCOLORLISTBOX:SetTextColor((HDC)wp,nova_theme_text());SetBkColor((HDC)wp,nova_theme_panel());return (INT_PTR)d->brush;
     case WM_CLOSE:EndDialog(h,IDCANCEL);return TRUE;
     }
     return FALSE;
 }
 BOOL ssh_choose_server(HWND owner,int64_t fixed_id,SshLogin *login){
     ServerDialog *d=calloc(1,sizeof(*d));if(!d)return FALSE;d->out=login;d->selected=-1;d->fixed=fixed_id!=0;
-    if(!store_load_ssh_servers(&d->servers)){MessageBoxW(owner,store_error(),L"NOVA Desktop",MB_OK|MB_ICONWARNING);free(d);return FALSE;}
+    if(!store_load_ssh_servers(&d->servers)){nova_message_box(owner,store_error(),L"NOVA Desktop",MB_OK|MB_ICONWARNING);free(d);return FALSE;}
     for(int i=0;i<d->servers.count;i++)if(!fixed_id||d->servers.items[i].id==fixed_id){d->selected=i;break;}
-    if(fixed_id&&d->selected<0){MessageBoxW(owner,nova_text(L"此服务器配置已被移除。请从服务器管理中新建连接。",L"This server profile was removed. Create a connection in Servers."),L"NOVA Desktop",MB_OK|MB_ICONWARNING);free(d);return FALSE;}
+    if(fixed_id&&d->selected<0){nova_message_box(owner,nova_text(L"此服务器配置已被移除。请从服务器管理中新建连接。",L"This server profile was removed. Create a connection in Servers."),L"NOVA Desktop",MB_OK|MB_ICONWARNING);free(d);return FALSE;}
     EmptyDialog empty={0};empty.dialog.style=WS_POPUP|WS_CAPTION|WS_SYSMENU|DS_MODALFRAME|DS_CENTER;empty.dialog.cx=450;empty.dialog.cy=320;
     INT_PTR result=DialogBoxIndirectParamW(GetModuleHandleW(NULL),&empty.dialog,GetAncestor(owner,GA_ROOT),server_proc,(LPARAM)d);
     if(d->font)DeleteObject(d->font);
     if(d->brush)DeleteObject(d->brush);
+    if(d->bg_brush)DeleteObject(d->bg_brush);
+    if(d->input_brush)DeleteObject(d->input_brush);
     SecureZeroMemory(d,sizeof(*d));free(d);if(result!=IDOK)SecureZeroMemory(login,sizeof(*login));return result==IDOK;
 }
 BOOL ssh_pick_server(HWND owner,HWND anchor,SshLogin *login){
     SshServers *servers=calloc(1,sizeof(*servers));if(!servers)return FALSE;
-    if(!store_load_ssh_servers(servers)){MessageBoxW(owner,store_error(),L"NOVA Desktop",MB_OK|MB_ICONWARNING);free(servers);return FALSE;}
+    if(!store_load_ssh_servers(servers)){nova_message_box(owner,store_error(),L"NOVA Desktop",MB_OK|MB_ICONWARNING);free(servers);return FALSE;}
     if(!servers->count){free(servers);return ssh_choose_server(owner,0,login);}
-    HMENU menu=CreatePopupMenu();if(!menu){free(servers);return FALSE;}
-    for(int i=0;i<servers->count;i++){
-        /* Menu syntax treats '&' as a mnemonic; server names remain literal. */
-        wchar_t label[SSH_NAME_CAP*2];size_t n=0;
-        for(const wchar_t *p=servers->items[i].name;*p;p++){if(*p==L'&')label[n++]=L'&';label[n++]=*p;}label[n]=0;
-        AppendMenuW(menu,MF_STRING,(UINT_PTR)(i+1),label);
+    NovaPopupItem items[SSH_SERVER_LIMIT+2];int n=0;
+    for(int i=0;i<servers->count&&i<SSH_SERVER_LIMIT;i++){
+        items[n++]=(NovaPopupItem){NOVA_POPUP_ITEM,(UINT)(i+1),servers->items[i].name,NULL,FALSE,FALSE,NULL,0};
     }
-    AppendMenuW(menu,MF_SEPARATOR,0,NULL);AppendMenuW(menu,MF_STRING,SSH_SERVER_LIMIT+1,nova_text(L"管理服务器…",L"Manage servers…"));
-    RECT area;GetWindowRect(anchor,&area);UINT id=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,area.left,area.bottom,0,owner,NULL);DestroyMenu(menu);
+    items[n++]=(NovaPopupItem){NOVA_POPUP_SEPARATOR,0,NULL,NULL,FALSE,FALSE,NULL,0};
+    items[n++]=(NovaPopupItem){NOVA_POPUP_ITEM,SSH_SERVER_LIMIT+1,nova_text(L"管理服务器…",L"Manage servers…"),NULL,FALSE,FALSE,NULL,0};
+    RECT area;GetWindowRect(anchor,&area);
+    UINT id=nova_popup_menu_track(owner,area,NOVA_POPUP_ALIGN_LEFT,items,n);
     int64_t server_id=id>=1&&id<=(UINT)servers->count?servers->items[id-1].id:0;free(servers);
     if(!id)return FALSE;
     return ssh_choose_server(owner,server_id,login);
 }
-typedef struct TextDialog { const wchar_t *title; wchar_t *text; int cap;HBRUSH brush;HFONT font; } TextDialog;
+typedef struct TextDialog { const wchar_t *title; wchar_t *text; int cap;HBRUSH brush,bg_brush,input_brush;HFONT font; } TextDialog;
 static INT_PTR CALLBACK text_proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
     TextDialog *d=(TextDialog*)GetWindowLongPtrW(h,DWLP_USER);
-    if(msg==WM_INITDIALOG){d=(TextDialog*)lp;SetWindowLongPtrW(h,DWLP_USER,(LONG_PTR)d);center_dialog(h,490,160);SetWindowTextW(h,d->title);HFONT font=d->font?d->font:GetStockObject(DEFAULT_GUI_FONT);control(h,L"STATIC",nova_text(L"名称",L"Name"),0,99,16,2,440,18,font);HWND edit=control(h,L"EDIT",d->text,WS_TABSTOP|ES_AUTOHSCROLL,100,16,22,440,30,font);SendMessageW(edit,EM_SETLIMITTEXT,d->cap-1,0);SendMessageW(edit,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELPARAM(dpi_scale(8),dpi_scale(8)));control(h,L"BUTTON",nova_text(L"确定",L"OK"),WS_TABSTOP|BS_DEFPUSHBUTTON,IDOK,260,65,92,30,font);control(h,L"BUTTON",nova_text(L"取消",L"Cancel"),WS_TABSTOP,IDCANCEL,364,65,92,30,font);SetFocus(edit);SendMessageW(edit,EM_SETSEL,0,-1);return FALSE;}
+    if(msg==WM_INITDIALOG){d=(TextDialog*)lp;SetWindowLongPtrW(h,DWLP_USER,(LONG_PTR)d);center_dialog(h,490,164);SetWindowTextW(h,d->title);HFONT font=d->font?d->font:GetStockObject(DEFAULT_GUI_FONT);
+        NovaTokens tok=nova_tokens();
+        control(h,L"STATIC",nova_text(L"名称",L"Name"),0,99,20,16,434,18,font);
+        HWND edit=control(h,L"EDIT",d->text,WS_TABSTOP|ES_AUTOHSCROLL,100,20,38,434,30,font);
+        SendMessageW(edit,EM_SETLIMITTEXT,d->cap-1,0);SendMessageW(edit,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELPARAM(dpi_scale(8),dpi_scale(8)));
+        HWND bok=control(h,L"BUTTON",nova_text(L"确定",L"OK"),WS_TABSTOP|BS_DEFPUSHBUTTON,IDOK,260,82,92,32,font);
+        HWND bcanc=control(h,L"BUTTON",nova_text(L"取消",L"Cancel"),WS_TABSTOP,IDCANCEL,362,82,92,32,font);
+        nova_ui_set_parent_bg(bok,tok.bg);nova_ui_set_parent_bg(bcanc,tok.bg);
+        SetFocus(edit);SendMessageW(edit,EM_SETSEL,0,-1);return FALSE;}
     if(msg==DM_GETDEFID){SetWindowLongPtrW(h,DWLP_MSGRESULT,MAKELRESULT(IDOK,DC_HASDEFID));return TRUE;}
-    if(msg==WM_PAINT){PAINTSTRUCT ps;HDC dc=BeginPaint(h,&ps);HWND edit=GetDlgItem(h,100);if(edit){RECT cr;GetWindowRect(edit,&cr);MapWindowPoints(NULL,h,(POINT*)&cr,2);InflateRect(&cr,2,2);nova_frame_rounded(dc,cr,dpi_scale(6),nova_theme_border());}EndPaint(h,&ps);return TRUE;}
+    if(msg==WM_ERASEBKGND){RECT r;GetClientRect(h,&r);FillRect((HDC)wp,&r,d->bg_brush?d->bg_brush:d->brush);return TRUE;}
+    if(msg==WM_PAINT){PAINTSTRUCT ps;HDC dc=BeginPaint(h,&ps);
+        NovaTokens tok=nova_tokens();int cur_dpi=ssh_dpi();
+        if(tok.is_apple){RECT card={dpi_scale(10),dpi_scale(8),dpi_scale(464),dpi_scale(74)};nova_ui_draw_card(dc,card,cur_dpi,tok.bg);}
+        nova_ui_draw_input_frame(dc,h,GetDlgItem(h,100),cur_dpi,tok.is_apple?tok.panel:tok.bg,tok.input);
+        EndPaint(h,&ps);return TRUE;}
     if(msg==WM_COMMAND&&LOWORD(wp)==IDOK){GetDlgItemTextW(h,100,d->text,d->cap);EndDialog(h,IDOK);return TRUE;}
     if(msg==WM_DRAWITEM)return draw_ssh_button((DRAWITEMSTRUCT*)lp);
-    if(msg==WM_CTLCOLORDLG)return (INT_PTR)d->brush;
-    if(msg==WM_CTLCOLOREDIT||msg==WM_CTLCOLORSTATIC){SetTextColor((HDC)wp,nova_theme_text());SetBkColor((HDC)wp,nova_theme_panel());return (INT_PTR)d->brush;}
+    if(msg==WM_CTLCOLORDLG)return (INT_PTR)(d->bg_brush?d->bg_brush:d->brush);
+    if(msg==WM_CTLCOLOREDIT){SetTextColor((HDC)wp,nova_theme_text());SetBkColor((HDC)wp,nova_theme_input());return (INT_PTR)(d->input_brush?d->input_brush:d->brush);}
+    if(msg==WM_CTLCOLORSTATIC){NovaTokens tok=nova_tokens();SetTextColor((HDC)wp,tok.text);SetBkColor((HDC)wp,tok.is_apple?tok.panel:tok.bg);return (INT_PTR)(tok.is_apple?d->brush:(d->bg_brush?d->bg_brush:d->brush));}
     if(msg==WM_CLOSE||(msg==WM_COMMAND&&LOWORD(wp)==IDCANCEL)){EndDialog(h,IDCANCEL);return TRUE;}return FALSE;
 }
-static BOOL ask_text(HWND owner,const wchar_t *title,wchar_t *text,int cap){TextDialog data={title,text,cap,NULL,NULL};data.brush=CreateSolidBrush(nova_theme_panel());data.font=nova_create_ui_font(ssh_dpi(),14,FW_NORMAL);EmptyDialog empty={0};empty.dialog.style=WS_POPUP|WS_CAPTION|WS_SYSMENU|DS_MODALFRAME;empty.dialog.cx=280;empty.dialog.cy=90;INT_PTR result=DialogBoxIndirectParamW(GetModuleHandleW(NULL),&empty.dialog,GetAncestor(owner,GA_ROOT),text_proc,(LPARAM)&data);if(data.font)DeleteObject(data.font);DeleteObject(data.brush);return result==IDOK;}
+static BOOL ask_text(HWND owner,const wchar_t *title,wchar_t *text,int cap){TextDialog data={title,text,cap,NULL,NULL,NULL,NULL};data.brush=CreateSolidBrush(nova_theme_panel());data.bg_brush=CreateSolidBrush(nova_theme_bg());data.input_brush=CreateSolidBrush(nova_theme_input());data.font=nova_create_ui_font(ssh_dpi(),14,FW_NORMAL);EmptyDialog empty={0};empty.dialog.style=WS_POPUP|WS_CAPTION|WS_SYSMENU|DS_MODALFRAME;empty.dialog.cx=280;empty.dialog.cy=90;INT_PTR result=DialogBoxIndirectParamW(GetModuleHandleW(NULL),&empty.dialog,GetAncestor(owner,GA_ROOT),text_proc,(LPARAM)&data);if(data.font)DeleteObject(data.font);if(data.brush)DeleteObject(data.brush);if(data.bg_brush)DeleteObject(data.bg_brush);if(data.input_brush)DeleteObject(data.input_brush);return result==IDOK;}
 
 typedef struct RemoteView {
     HWND window,list,status,buttons[6];HFONT font;HBRUSH brush;
@@ -353,7 +414,7 @@ static void finish(RemoteView *v,BOOL connected){
     v->busy=FALSE;v->connected=connected;if(!connected)v->terminal_running=FALSE;SshResult *r=&v->result;
     if(r->code==2){
         wchar_t hash[80],message[768];MultiByteToWideChar(CP_ACP,0,r->fingerprint,-1,hash,80);swprintf(message,768,nova_text(L"首次连接到 %ls:%d。\n\nSHA256（十六进制）：\n%ls\n\n请通过可信渠道核对指纹。信任并连接？",L"First connection to %ls:%d.\n\nSHA256 (hexadecimal):\n%ls\n\nVerify this fingerprint through a trusted channel. Trust and connect?"),v->login.server.host,v->login.server.port,hash);
-        if(MessageBoxW(v->window,message,nova_text(L"核验 SSH 主机",L"Verify SSH host"),MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)==IDYES){
+        if(nova_message_box(v->window,message,nova_text(L"核验 SSH 主机",L"Verify SSH host"),MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)==IDYES){
             wchar_t target[384];trust_target(&v->login.server,target);CREDENTIALW credential={0};credential.Type=CRED_TYPE_GENERIC;credential.TargetName=target;credential.CredentialBlobSize=64;credential.CredentialBlob=(LPBYTE)r->fingerprint;credential.Persist=CRED_PERSIST_LOCAL_MACHINE;
             if(CredWriteW(&credential,0)){strcpy(v->login.fingerprint,r->fingerprint);ssh_result_dispose(r);submit(v,J_CONNECT);return;}
             show_status(v,nova_text(L"无法保存主机指纹；未连接。",L"Unable to save the host fingerprint; not connected."));
@@ -363,7 +424,7 @@ static void finish(RemoteView *v,BOOL connected){
         if(details){wchar_t methods[256]=L"";MultiByteToWideChar(CP_UTF8,0,r->auth_methods,-1,methods,256);
             swprintf(details,SSH_PATH_CAP+4096,nova_text(L"服务器：%ls:%d\r\n目录：%ls\r\n失败阶段：%ls\r\nWindows 错误：%d\r\nSSH 错误：%d\r\nSFTP 错误：%lu\r\n服务器支持的认证方式：%ls\r\n\r\n%ls",L"Server: %ls:%d\r\nDirectory: %ls\r\nFailed stage: %ls\r\nWindows error: %d\r\nSSH error: %d\r\nSFTP error: %lu\r\nServer authentication methods: %ls\r\n\r\n%ls"),v->login.server.host,v->login.server.port,v->request_path,ssh_phase_name(r->phase),r->native_error,r->ssh_error,r->sftp_error,methods[0]?methods:nova_text(L"尚未取得",L"Not obtained"),r->error[0]?r->error:nova_text(L"操作失败；请检查连接和权限。",L"Operation failed; check the connection and permissions."));
             terminal_details(v,details);
-            if(v->job==J_CONNECT&&!r->cancelled)MessageBoxW(GetAncestor(v->window,GA_ROOT),details,nova_text(L"SSH 连接失败 · 完整错误详情",L"SSH connection failed · full error details"),MB_OK|MB_ICONERROR);
+            if(v->job==J_CONNECT&&!r->cancelled)nova_message_box(GetAncestor(v->window,GA_ROOT),details,nova_text(L"SSH 连接失败 · 完整错误详情",L"SSH connection failed · full error details"),MB_OK|MB_ICONERROR);
             free(details);
         }
         show_status(v,nova_text(L"操作失败；完整错误详情已保留在终端视图，可切换查看并复制。",L"Operation failed; switch to Terminal to view and copy the retained error details."));
@@ -402,7 +463,13 @@ BOOL ssh_view_run(HWND window,const wchar_t *command){
 static BOOL choose_folder(HWND owner,wchar_t *path){BROWSEINFOW info={0};info.hwndOwner=owner;info.lpszTitle=nova_text(L"选择本地文件夹（不会覆盖同名目标）",L"Choose a local folder (existing destinations are not overwritten)");info.ulFlags=BIF_RETURNONLYFSDIRS|BIF_NEWDIALOGSTYLE;PIDLIST_ABSOLUTE id=SHBrowseForFolderW(&info);if(!id)return FALSE;BOOL ok=SHGetPathFromIDListW(id,path);CoTaskMemFree(id);return ok;}
 static void transfer_dialog(RemoteView *v,BOOL upload){
     if(v->busy||!v->connected)return;
-    if(upload){HMENU menu=CreatePopupMenu();AppendMenuW(menu,MF_STRING,1,nova_text(L"上传文件…",L"Upload file…"));AppendMenuW(menu,MF_STRING,2,nova_text(L"上传文件夹…",L"Upload folder…"));POINT point;GetCursorPos(&point);int id=(int)TrackPopupMenu(menu,TPM_RETURNCMD,point.x,point.y,0,v->window,NULL);DestroyMenu(menu);if(!id)return;
+    if(upload){
+        NovaPopupItem items[]={
+            {NOVA_POPUP_ITEM,1,nova_text(L"上传文件…",L"Upload file…"),NULL,FALSE,FALSE,NULL,0},
+            {NOVA_POPUP_ITEM,2,nova_text(L"上传文件夹…",L"Upload folder…"),NULL,FALSE,FALSE,NULL,0}
+        };
+        POINT point;GetCursorPos(&point);
+        int id=(int)nova_popup_menu_track_point(v->window,point,NOVA_POPUP_ALIGN_LEFT,items,2);if(!id)return;
         if(id==2){if(!choose_folder(v->window,v->local))return;}else{v->local[0]=0;OPENFILENAMEW dialog={0};dialog.lStructSize=sizeof(dialog);dialog.hwndOwner=v->window;dialog.lpstrFile=v->local;dialog.nMaxFile=MAX_PATH;dialog.lpstrTitle=nova_text(L"上传到当前远程目录",L"Upload into current remote directory");dialog.Flags=OFN_FILEMUSTEXIST|OFN_NOCHANGEDIR;if(!GetOpenFileNameW(&dialog))return;}
         const wchar_t *name=wcsrchr(v->local,L'\\');if(!name||!ssh_path_join(v->other,SSH_PATH_CAP,v->path,name+1)){show_status(v,nova_text(L"路径无效或过长。",L"Invalid or oversized path."));return;}submit(v,J_UPLOAD);
     }else{int index=selected(v);if(index<0)return;if(!ssh_path_join(v->other,SSH_PATH_CAP,v->path,v->entries[index].name)||!choose_folder(v->window,v->local))return;
@@ -424,7 +491,7 @@ void ssh_view_action(HWND window,int action){
     if(!ssh_path_join(v->other,SSH_PATH_CAP,v->path,v->entries[index].name))return;
     if(action==SSH_COPY||action==SSH_CUT){clipboard.server_id=v->server_id;lstrcpyW(clipboard.path,v->other);clipboard.cut=action==SSH_CUT;clipboard.valid=TRUE;show_status(v,nova_text(L"已记录远程文件引用；粘贴时才执行操作。",L"Remote file reference recorded; the operation starts only when pasted."));return;}
     if(action==SSH_RENAME){wchar_t name[512];lstrcpyW(name,v->entries[index].name);if(ask_text(window,nova_text(L"重命名远程项目",L"Rename remote item"),name,512)&&ssh_path_join(v->request_path,SSH_PATH_CAP,v->path,name))submit(v,J_RENAME);return;}
-    if(action==SSH_DELETE){wchar_t message[2600];swprintf(message,2600,nova_text(L"永久删除服务器上的此项目及其目录内容？\n\n%ls\n\n不进入 Windows 回收站；操作可能部分完成。",L"Permanently delete this server item and its directory contents?\n\n%ls\n\nNo Windows Recycle Bin; the operation may partially complete."),v->other);if(MessageBoxW(window,message,nova_text(L"永久删除远程项目",L"Permanently delete remote item"),MB_YESNO|MB_DEFBUTTON2|MB_ICONWARNING)==IDYES)submit(v,J_DELETE);}
+    if(action==SSH_DELETE){wchar_t message[2600];swprintf(message,2600,nova_text(L"永久删除服务器上的此项目及其目录内容？\n\n%ls\n\n不进入 Windows 回收站；操作可能部分完成。",L"Permanently delete this server item and its directory contents?\n\n%ls\n\nNo Windows Recycle Bin; the operation may partially complete."),v->other);if(nova_message_box(window,message,nova_text(L"永久删除远程项目",L"Permanently delete remote item"),MB_YESNO|MB_DEFBUTTON2|MB_ICONWARNING)==IDYES)submit(v,J_DELETE);}
 }
 static void set_view_mode(RemoteView *v,BOOL terminal){
     v->terminal_mode=terminal;
@@ -491,11 +558,23 @@ static LRESULT CALLBACK remote_proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
         case SSH_REFRESH:refresh_remote(v);return 0;
         }break;
     case WM_NOTIFY:
-        if(((NMHDR*)lp)->hwndFrom==ListView_GetHeader(v->list)&&((NMHDR*)lp)->code==NM_CUSTOMDRAW){NMCUSTOMDRAW *draw=(NMCUSTOMDRAW*)lp;if(draw->dwDrawStage==CDDS_PREPAINT)return CDRF_NOTIFYITEMDRAW;if(draw->dwDrawStage==CDDS_ITEMPREPAINT){FillRect(draw->hdc,&draw->rc,v->brush);RECT area=draw->rc;area.left+=dpi_scale(6);SetBkMode(draw->hdc,TRANSPARENT);SetTextColor(draw->hdc,nova_theme_text());HFONT old=SelectObject(draw->hdc,v->font);const wchar_t *label=draw->dwItemSpec==0?nova_text(L"名称",L"Name"):draw->dwItemSpec==1?nova_text(L"字节 / 类型",L"Bytes / type"):nova_text(L"权限",L"Mode");DrawTextW(draw->hdc,label,-1,&area,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);SelectObject(draw->hdc,old);return CDRF_SKIPDEFAULT;}}
+        if(((NMHDR*)lp)->hwndFrom==ListView_GetHeader(v->list)&&((NMHDR*)lp)->code==NM_CUSTOMDRAW){NMCUSTOMDRAW *draw=(NMCUSTOMDRAW*)lp;if(draw->dwDrawStage==CDDS_PREPAINT)return CDRF_NOTIFYITEMDRAW;if(draw->dwDrawStage==CDDS_ITEMPREPAINT){const wchar_t *label=draw->dwItemSpec==0?nova_text(L"名称",L"Name"):draw->dwItemSpec==1?nova_text(L"字节 / 类型",L"Bytes / type"):nova_text(L"权限",L"Mode");nova_ui_draw_header_item(draw,ssh_dpi(),v->font,label);return CDRF_SKIPDEFAULT;}}
         if(((NMHDR*)lp)->hwndFrom==v->list){
         if(((NMHDR*)lp)->code==LVN_GETEMPTYMARKUP){NMLVEMPTYMARKUP *empty=(NMLVEMPTYMARKUP*)lp;empty->dwFlags=EMF_CENTERED;lstrcpynW(empty->szMarkup,v->connected?nova_text(L"此远程目录为空。",L"This remote folder is empty."):nova_text(L"尚未连接。点击上方「连接」打开此服务器。",L"Disconnected. Click Connect above to open this server."),sizeof(empty->szMarkup)/sizeof(empty->szMarkup[0]));return TRUE;}
         if(((NMHDR*)lp)->code==NM_DBLCLK||((NMHDR*)lp)->code==LVN_ITEMACTIVATE){int index=selected(v);if(index>=0&&(v->entries[index].directory||v->entries[index].link)){wchar_t path[SSH_PATH_CAP];if(ssh_path_join(path,SSH_PATH_CAP,v->path,v->entries[index].name))ssh_view_navigate(h,path);}else if(index>=0)transfer_dialog(v,FALSE);return 0;}
-        if(((NMHDR*)lp)->code==NM_RCLICK){HMENU menu=CreatePopupMenu();const int ids[]={SSH_COPY,SSH_CUT,SSH_PASTE,SSH_RENAME,SSH_DELETE,SSH_NEWFOLDER};const wchar_t *names[]={nova_text(L"复制",L"Copy"),nova_text(L"剪切",L"Cut"),nova_text(L"粘贴",L"Paste"),nova_text(L"重命名…",L"Rename…"),nova_text(L"永久删除…",L"Permanently delete…"),nova_text(L"新建文件夹…",L"New folder…")};for(int i=0;i<6;i++)AppendMenuW(menu,MF_STRING,ids[i],names[i]);POINT p;GetCursorPos(&p);int action=(int)TrackPopupMenu(menu,TPM_RETURNCMD,p.x,p.y,0,h,NULL);DestroyMenu(menu);if(action)ssh_view_action(h,action);return 0;}
+        if(((NMHDR*)lp)->code==NM_RCLICK){
+            NovaPopupItem items[]={
+                {NOVA_POPUP_ITEM,SSH_COPY,nova_text(L"复制",L"Copy"),L"Ctrl+C",FALSE,FALSE,NULL,0},
+                {NOVA_POPUP_ITEM,SSH_CUT,nova_text(L"剪切",L"Cut"),L"Ctrl+X",FALSE,FALSE,NULL,0},
+                {NOVA_POPUP_ITEM,SSH_PASTE,nova_text(L"粘贴",L"Paste"),L"Ctrl+V",FALSE,FALSE,NULL,0},
+                {NOVA_POPUP_SEPARATOR,0,NULL,NULL,FALSE,FALSE,NULL,0},
+                {NOVA_POPUP_ITEM,SSH_RENAME,nova_text(L"重命名…",L"Rename…"),L"F2",FALSE,FALSE,NULL,0},
+                {NOVA_POPUP_ITEM,SSH_DELETE,nova_text(L"永久删除…",L"Permanently delete…"),L"Del",FALSE,FALSE,NULL,0},
+                {NOVA_POPUP_SEPARATOR,0,NULL,NULL,FALSE,FALSE,NULL,0},
+                {NOVA_POPUP_ITEM,SSH_NEWFOLDER,nova_text(L"新建文件夹…",L"New folder…"),L"Ctrl+Shift+N",FALSE,FALSE,NULL,0}
+            };
+            POINT p;GetCursorPos(&p);int action=(int)nova_popup_menu_track_point(h,p,NOVA_POPUP_ALIGN_LEFT,items,(int)(sizeof(items)/sizeof(items[0])));if(action)ssh_view_action(h,action);return 0;
+        }
         }break;
     case WM_CTLCOLORSTATIC:case WM_CTLCOLOREDIT:SetTextColor((HDC)wp,nova_theme_text());SetBkColor((HDC)wp,nova_theme_panel());return (LRESULT)v->brush;
     case WM_ERASEBKGND:{RECT r;GetClientRect(h,&r);FillRect((HDC)wp,&r,v->brush);return 1;}

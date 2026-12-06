@@ -27,15 +27,24 @@ static void monitor_detail_render(int width,int height,int kind){
     RECT card={pad,px(4),width-pad,height-px(10)};
     if(card.right<=card.left+4||card.bottom<=card.top+4)return;
     float radius=(float)px(tok.menu_radius);
-    nova_argb_shadow(monitor_detail_surface.bits,width,height,card,radius,px(7),tok.is_light?36:72);
-    nova_argb_round_rect(monitor_detail_surface.bits,width,height,card,radius,tok.popup,tok.menu_alpha,tok.border,230);
+    nova_argb_shadow(monitor_detail_surface.bits,width,height,card,radius,px(tok.is_apple?9:7),
+                     tok.is_light?(tok.is_apple?52:36):(tok.is_apple?96:72));
+    if(tok.is_apple){
+        nova_argb_glass_capsule(monitor_detail_surface.bits,width,height,card,radius,
+                                tok.popup,tok.dock_bg,tok.menu_alpha,tok.border,235,
+                                tok.glass_highlight,(BYTE)(tok.is_light?190:80));
+    }else{
+        nova_argb_round_rect(monitor_detail_surface.bits,width,height,card,radius,tok.popup,tok.menu_alpha,tok.border,230);
+    }
     if(kind<0||kind>=MON_COUNT)return;
 
     int cw=card.right-card.left;
     int header_h=monitor_detail_header_height(),row_h=monitor_detail_row_height();
     COLORREF accent=nova_theme_monitor_color(kind);
-    RECT accent_bar={card.left+px(14),card.top+px(1),card.right-px(14),card.top+px(3)};
-    nova_argb_fill_rect(monitor_detail_surface.bits,width,height,accent_bar,accent,240);
+    if(!tok.is_apple){
+        RECT accent_bar={card.left+px(14),card.top+px(1),card.right-px(14),card.top+px(3)};
+        nova_argb_fill_rect(monitor_detail_surface.bits,width,height,accent_bar,accent,240);
+    }
 
     /* Vector symbol in header via scratch-safe GDI or pixel circle + glyph */
     nova_argb_circle(monitor_detail_surface.bits,width,height,(float)(card.left+px(20)),(float)(card.top+header_h/2+px(1)),(float)px(5),accent,235);
@@ -121,6 +130,10 @@ static LRESULT CALLBACK monitor_detail_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM 
     if(msg==WM_NCHITTEST)return HTTRANSPARENT;
     if(msg==WM_MOUSEACTIVATE)return MA_NOACTIVATE;
     if(msg==WM_ERASEBKGND)return 1;
+    if(msg==WM_PRINTCLIENT&&wp&&monitor_detail_surface.dc){
+        BitBlt((HDC)wp,0,0,monitor_detail_surface.w,monitor_detail_surface.h,monitor_detail_surface.dc,0,0,SRCCOPY);
+        return 0;
+    }
     if(msg==WM_PAINT){
         PAINTSTRUCT ps;BeginPaint(hwnd,&ps);EndPaint(hwnd,&ps);return 0;
     }

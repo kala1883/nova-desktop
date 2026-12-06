@@ -13,6 +13,16 @@
 #define CLOVER_MENU_CLASS L"NovaCloverMenuWnd"
 #define CLOVER_SUB_CLASS L"NovaCloverSubmenuWnd"
 #define CLOVER_MAX_ITEMS 48
+#define CLOVER_SUB_CLOSE_TIMER 8301
+#define CLOVER_SUB_GRACE_MS 220
+
+typedef struct CloverSubStore {
+    NovaCloverEntry items[CLOVER_MAX_ITEMS];
+    wchar_t labels[CLOVER_MAX_ITEMS][96];
+    wchar_t shortcuts[CLOVER_MAX_ITEMS][32];
+    wchar_t badges[CLOVER_MAX_ITEMS][24];
+    int count;
+} CloverSubStore;
 
 typedef struct CloverPanel {
     HWND hwnd;
@@ -20,6 +30,7 @@ typedef struct CloverPanel {
     wchar_t labels[CLOVER_MAX_ITEMS][96];
     wchar_t shortcuts[CLOVER_MAX_ITEMS][32];
     wchar_t badges[CLOVER_MAX_ITEMS][24];
+    CloverSubStore *sub_stores[CLOVER_MAX_ITEMS];
     int count;
     RECT item_rects[CLOVER_MAX_ITEMS]; /* inside card */
     int hover_index;
@@ -41,6 +52,8 @@ struct NovaCloverMenu {
     BOOL is_open;
     ULONGLONG closed_tick;
     int open_sub_parent_idx;
+    BOOL sub_close_pending;
+    int sub_pending_hover;
     CloverPanel main_panel;
     CloverPanel sub_panel;
 };
@@ -54,7 +67,16 @@ static BOOL clover_is_selectable(const NovaCloverEntry *e) {
     return e && (e->kind == CLOVER_ITEM || e->kind == CLOVER_SUBMENU) && !e->disabled;
 }
 
+static void clover_panel_free_children(CloverPanel *p) {
+    if (!p) return;
+    for (int i = 0; i < CLOVER_MAX_ITEMS; i++) {
+        free(p->sub_stores[i]);
+        p->sub_stores[i] = NULL;
+    }
+}
+
 static void clover_panel_load(CloverPanel *p, const NovaCloverEntry *entries, int count) {
+    clover_panel_free_children(p);
     if (count > CLOVER_MAX_ITEMS) count = CLOVER_MAX_ITEMS;
     if (count < 0) count = 0;
     p->count = count;
@@ -67,6 +89,29 @@ static void clover_panel_load(CloverPanel *p, const NovaCloverEntry *entries, in
         p->items[i].label = p->labels[i];
         p->items[i].shortcut = p->shortcuts[i];
         p->items[i].badge = p->badges[i];
+        p->items[i].children = NULL;
+        p->items[i].child_count = 0;
+        if (entries[i].kind == CLOVER_SUBMENU && entries[i].children && entries[i].child_count > 0) {
+            CloverSubStore *ss = (CloverSubStore *)calloc(1, sizeof(*ss));
+            if (ss) {
+                int cc = min(entries[i].child_count, CLOVER_MAX_ITEMS);
+                ss->count = cc;
+                for (int j = 0; j < cc; j++) {
+                    ss->items[j] = entries[i].children[j];
+                    lstrcpynW(ss->labels[j], entries[i].children[j].label ? entries[i].children[j].label : L"", 96);
+                    lstrcpynW(ss->shortcuts[j], entries[i].children[j].shortcut ? entries[i].children[j].shortcut : L"", 32);
+                    lstrcpynW(ss->badges[j], entries[i].children[j].badge ? entries[i].children[j].badge : L"", 24);
+                    ss->items[j].label = ss->labels[j];
+                    ss->items[j].shortcut = ss->shortcuts[j];
+                    ss->items[j].badge = ss->badges[j];
+                    ss->items[j].children = NULL;
+                    ss->items[j].child_count = 0;
+                }
+                p->sub_stores[i] = ss;
+                p->items[i].children = ss->items;
+                p->items[i].child_count = cc;
+            }
+        }
     }
 }
 
@@ -204,8 +249,15 @@ static void clover_panel_measure_and_render(NovaCloverMenu *m, CloverPanel *p) {
     NovaTokens tok = nova_tokens();
     RECT card = { pad, pad, pad + card_w, pad + card_h };
     float rad = (float)c_px(m, tok.menu_radius);
-    nova_argb_shadow(p->surface.bits, p->win_w, p->win_h, card, rad, c_px(m, 7), tok.is_light ? 36 : 78);
-    nova_argb_round_rect(p->surface.bits, p->win_w, p->win_h, card, rad, tok.popup, tok.menu_alpha, tok.border, 235);
+    nova_argb_shadow(p->surface.bits, p->win_w, p->win_h, card, rad, c_px(m, tok.is_apple ? 9 : 7),
+                     tok.is_light ? (tok.is_apple ? 52 : 36) : (tok.is_apple ? 96 : 78));
+    if (tok.is_apple) {
+        nova_argb_glass_capsule(p->surface.bits, p->win_w, p->win_h, card, rad,
+                                tok.popup, tok.dock_bg, tok.menu_alpha, tok.border, 235,
+                                tok.glass_highlight, (BYTE)(tok.is_light ? 190 : 80));
+    } else {
+        nova_argb_round_rect(p->surface.bits, p->win_w, p->win_h, card, rad, tok.popup, tok.menu_alpha, tok.border, 235);
+    }
 
     for (int i = 0; i < p->count; i++) {
         const NovaCloverEntry *e = &p->items[i];
@@ -227,15 +279,18 @@ static void clover_panel_measure_and_render(NovaCloverMenu *m, CloverPanel *p) {
         BOOL active_ws = e->checked && (e->icon == CLOVER_ICON_WORKSPACE || e->icon == CLOVER_ICON_CODE ||
                                         e->icon == CLOVER_ICON_PALETTE || e->icon == CLOVER_ICON_TARGET);
         if (hovered) {
-            nova_argb_round_rect(p->surface.bits, p->win_w, p->win_h, rc, (float)c_px(m, 7),
-                                 tok.hover, 235, tok.border, 0);
+            COLORREF hfill = tok.is_apple ? tok.accent : tok.hover;
+            nova_argb_round_rect(p->surface.bits, p->win_w, p->win_h, rc, (float)c_px(m, tok.is_apple ? 6 : 7),
+                                 hfill, tok.is_apple ? 245 : 235, tok.border, 0);
         } else if (active_ws) {
-            nova_argb_round_rect(p->surface.bits, p->win_w, p->win_h, rc, (float)c_px(m, 7),
+            nova_argb_round_rect(p->surface.bits, p->win_w, p->win_h, rc, (float)c_px(m, tok.is_apple ? 6 : 7),
                                  tok.active_row, 215, tok.accent, 60);
         }
 
-        COLORREF fg = e->disabled ? tok.disabled : active_ws ? tok.accent : tok.text;
-        COLORREF icon_fg = e->disabled ? tok.disabled : active_ws ? tok.accent : tok.muted;
+        BOOL apple_hot = tok.is_apple && hovered;
+        COLORREF fg = e->disabled ? tok.disabled : apple_hot ? tok.primary_text : active_ws ? tok.accent : tok.text;
+        COLORREF icon_fg = e->disabled ? tok.disabled : apple_hot ? tok.primary_text : active_ws ? tok.accent : tok.muted;
+        COLORREF secondary_fg = apple_hot ? tok.primary_text : tok.muted;
 
         /* Vector icon via premultiplied scratch mask */
         if (e->icon != CLOVER_ICON_NONE) {
@@ -271,17 +326,24 @@ static void clover_panel_measure_and_render(NovaCloverMenu *m, CloverPanel *p) {
         int right_reserved = c_px(m, 12);
         if (e->kind == CLOVER_SUBMENU) {
             RECT chev = { rc.right - c_px(m, 22), rc.top, rc.right - c_px(m, 8), rc.bottom };
-            nova_argb_draw_text_ex(&p->surface, &p->scratch, L"\x203A", chev, m->body_font, tok.muted,
+            nova_argb_draw_text_ex(&p->surface, &p->scratch, L"\x203A", chev, m->body_font, secondary_fg,
                                    DT_CENTER | DT_VCENTER | DT_SINGLELINE, 235);
             right_reserved = c_px(m, 26);
         } else if (e->checked) {
-            float dx = (float)(rc.right - c_px(m, 16));
-            float dy = (float)((rc.top + rc.bottom) * 0.5f);
-            nova_argb_circle(p->surface.bits, p->win_w, p->win_h, dx, dy, (float)max(3, c_px(m, 4)), tok.accent, 245);
+            if (tok.is_apple) {
+                RECT chk = { rc.right - c_px(m, 24), rc.top, rc.right - c_px(m, 8), rc.bottom };
+                nova_argb_draw_text_ex(&p->surface, &p->scratch, L"\x2713", chk, m->body_font,
+                                       apple_hot ? tok.primary_text : tok.accent,
+                                       DT_CENTER | DT_VCENTER | DT_SINGLELINE, 250);
+            } else {
+                float dx = (float)(rc.right - c_px(m, 16));
+                float dy = (float)((rc.top + rc.bottom) * 0.5f);
+                nova_argb_circle(p->surface.bits, p->win_w, p->win_h, dx, dy, (float)max(3, c_px(m, 4)), tok.accent, 245);
+            }
             right_reserved = c_px(m, 28);
         } else if (e->shortcut && *e->shortcut) {
             RECT sc = { rc.left + c_px(m, 34), rc.top, rc.right - c_px(m, 10), rc.bottom };
-            nova_argb_draw_text_ex(&p->surface, &p->scratch, e->shortcut, sc, m->small_font, tok.muted,
+            nova_argb_draw_text_ex(&p->surface, &p->scratch, e->shortcut, sc, m->small_font, secondary_fg,
                                    DT_RIGHT | DT_VCENTER | DT_SINGLELINE, 220);
             right_reserved = c_px(m, 64);
         }
@@ -321,7 +383,17 @@ static void clover_panel_redraw(NovaCloverMenu *m, CloverPanel *p) {
     clover_panel_present(m, p, (POINT){ wr.left, wr.top });
 }
 
+static void clover_cancel_sub_timer(NovaCloverMenu *m) {
+    if (!m) return;
+    if (m->sub_close_pending && IsWindow(m->main_panel.hwnd)) {
+        KillTimer(m->main_panel.hwnd, CLOVER_SUB_CLOSE_TIMER);
+    }
+    m->sub_close_pending = FALSE;
+    m->sub_pending_hover = -1;
+}
+
 static void clover_close_submenu(NovaCloverMenu *m) {
+    clover_cancel_sub_timer(m);
     m->open_sub_parent_idx = -1;
     m->sub_panel.hover_index = -1;
     if (IsWindow(m->sub_panel.hwnd)) ShowWindow(m->sub_panel.hwnd, SW_HIDE);
@@ -349,9 +421,16 @@ static void clover_open_submenu_for(NovaCloverMenu *m, int parent_idx) {
     int pad = m->sub_panel.shadow_pad;
     int main_card_left = main_wr.left + m->main_panel.shadow_pad;
     int main_card_right = main_wr.right - m->main_panel.shadow_pad;
-    int sx = main_card_right - pad + c_px(m, 4);
-    if (sx + m->sub_panel.win_w > work.right) {
-        sx = main_card_left - m->sub_panel.win_w + pad - c_px(m, 4);
+    RECT owner_wr = work;
+    if (IsWindow(m->owner)) GetWindowRect(m->owner, &owner_wr);
+    /* Slight 2px overlap between main card and submenu card eliminates any dead gap during cursor transit. */
+    int sx = main_card_right - pad - c_px(m, 2);
+    int left_sx = main_card_left - m->sub_panel.win_w + pad + c_px(m, 2);
+    if ((sx + m->sub_panel.win_w > work.right || sx + m->sub_panel.win_w > owner_wr.right) &&
+        left_sx >= work.left) {
+        sx = left_sx;
+    } else if (sx + m->sub_panel.win_w > work.right) {
+        sx = work.right - m->sub_panel.win_w;
     }
     if (sx < work.left) sx = work.left;
     int sy = main_wr.top + item_rc.top - pad - c_px(m, 6);
@@ -386,26 +465,106 @@ static LRESULT CALLBACK clover_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
     case WM_PAINT: {
         PAINTSTRUCT ps; BeginPaint(hwnd, &ps); EndPaint(hwnd, &ps); return 0;
     }
+    case WM_PRINTCLIENT:
+        if (p->surface.dc && wp) {
+            BitBlt((HDC)wp, 0, 0, p->win_w, p->win_h, p->surface.dc, 0, 0, SRCCOPY);
+            return 0;
+        }
+        break;
     case WM_MOUSEMOVE: {
         TRACKMOUSEEVENT t = { sizeof(t), TME_LEAVE, hwnd, 0 };
         TrackMouseEvent(&t);
         POINT pt = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
         int hit = clover_hit_panel(p, pt);
+        if (is_sub) {
+            /* Entering or moving inside the open submenu immediately cancels any grace close timer
+               and keeps the parent submenu item highlighted in main_panel. */
+            clover_cancel_sub_timer(m);
+            if (m->open_sub_parent_idx >= 0 && m->main_panel.hover_index != m->open_sub_parent_idx) {
+                m->main_panel.hover_index = m->open_sub_parent_idx;
+                clover_panel_redraw(m, &m->main_panel);
+            }
+            if (hit != p->hover_index) {
+                p->hover_index = hit;
+                clover_panel_redraw(m, p);
+            }
+            return 0;
+        }
+        /* Main panel hover handling: never close an open submenu when crossing the card margin/shadow (hit < 0). */
+        if (hit < 0) {
+            if (m->open_sub_parent_idx >= 0 && IsWindowVisible(m->sub_panel.hwnd)) {
+                if (p->hover_index != m->open_sub_parent_idx) {
+                    p->hover_index = m->open_sub_parent_idx;
+                    clover_panel_redraw(m, p);
+                }
+            } else if (p->hover_index != -1) {
+                p->hover_index = -1;
+                clover_panel_redraw(m, p);
+            }
+            return 0;
+        }
         if (hit != p->hover_index) {
             p->hover_index = hit;
             clover_panel_redraw(m, p);
-            if (!is_sub) {
-                if (hit >= 0 && m->main_panel.items[hit].kind == CLOVER_SUBMENU) {
-                    clover_open_submenu_for(m, hit);
-                } else {
-                    clover_close_submenu(m);
-                }
+        }
+        BOOL sub_visible = (m->open_sub_parent_idx >= 0 && IsWindowVisible(m->sub_panel.hwnd));
+        if (!sub_visible) {
+            clover_cancel_sub_timer(m);
+            if (m->main_panel.items[hit].kind == CLOVER_SUBMENU) {
+                clover_open_submenu_for(m, hit);
+            }
+        } else if (hit == m->open_sub_parent_idx) {
+            clover_cancel_sub_timer(m);
+        } else {
+            /* Grace timer allows diagonal mouse travel toward the open submenu without premature dismissal. */
+            if (!m->sub_close_pending || m->sub_pending_hover != hit) {
+                m->sub_pending_hover = hit;
+                m->sub_close_pending = TRUE;
+                SetTimer(m->main_panel.hwnd, CLOVER_SUB_CLOSE_TIMER, CLOVER_SUB_GRACE_MS, NULL);
             }
         }
         return 0;
     }
+    case WM_TIMER:
+        if (!is_sub && wp == CLOVER_SUB_CLOSE_TIMER) {
+            int next_hit = m->sub_pending_hover;
+            clover_cancel_sub_timer(m);
+            /* If cursor is already inside the submenu, keep it open. */
+            POINT cur;
+            if (GetCursorPos(&cur) && IsWindowVisible(m->sub_panel.hwnd)) {
+                RECT sr;
+                GetWindowRect(m->sub_panel.hwnd, &sr);
+                if (PtInRect(&sr, cur)) {
+                    if (m->open_sub_parent_idx >= 0 && m->main_panel.hover_index != m->open_sub_parent_idx) {
+                        m->main_panel.hover_index = m->open_sub_parent_idx;
+                        clover_panel_redraw(m, &m->main_panel);
+                    }
+                    return 0;
+                }
+            }
+            if (next_hit >= 0 && next_hit < m->main_panel.count && next_hit == m->main_panel.hover_index) {
+                if (m->main_panel.items[next_hit].kind == CLOVER_SUBMENU) {
+                    clover_open_submenu_for(m, next_hit);
+                } else {
+                    clover_close_submenu(m);
+                }
+            }
+            return 0;
+        }
+        break;
     case WM_MOUSELEAVE:
-        if (p->hover_index >= 0 && !(!is_sub && m->open_sub_parent_idx == p->hover_index)) {
+        if (is_sub) {
+            if (p->hover_index >= 0) {
+                p->hover_index = -1;
+                clover_panel_redraw(m, p);
+            }
+        } else if (m->open_sub_parent_idx >= 0 && IsWindowVisible(m->sub_panel.hwnd)) {
+            /* Keep parent submenu row highlighted when mouse transitions into the submenu. */
+            if (p->hover_index != m->open_sub_parent_idx) {
+                p->hover_index = m->open_sub_parent_idx;
+                clover_panel_redraw(m, p);
+            }
+        } else if (p->hover_index >= 0) {
             p->hover_index = -1;
             clover_panel_redraw(m, p);
         }
@@ -521,8 +680,11 @@ NovaCloverMenu *nova_clover_menu_create(HWND owner, NovaCloverCommandFn on_comma
 
 void nova_clover_menu_destroy(NovaCloverMenu *m) {
     if (!m) return;
+    clover_cancel_sub_timer(m);
     if (IsWindow(m->sub_panel.hwnd)) DestroyWindow(m->sub_panel.hwnd);
     if (IsWindow(m->main_panel.hwnd)) DestroyWindow(m->main_panel.hwnd);
+    clover_panel_free_children(&m->main_panel);
+    clover_panel_free_children(&m->sub_panel);
     nova_surface_free(&m->main_panel.surface);
     nova_surface_free(&m->main_panel.scratch);
     nova_surface_free(&m->sub_panel.surface);

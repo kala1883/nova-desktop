@@ -14,6 +14,7 @@
 #include "../core/batch_task.h"
 #include "../i18n.h"
 #include "../theme.h"
+#include "themed_ui.h"
 #include "../platform/batch_runner.h"
 #include "../platform/storage.h"
 #include "../platform/app_log.h"
@@ -78,7 +79,7 @@ static HWND window,list,add_button,remove_button,run_button,close_button,hover_b
 #define STEP_SCROLL_TIMER 7802
 static struct { int armed,dragging,source,insertion,marker; POINT pointer; } step_drag;
 static HFONT body_font,title_font;
-static HBRUSH background,panel;
+static HBRUSH background,panel,input_brush,sidebar_brush;
 static HIMAGELIST row_height_images;
 
 static int loaded,running,cancel_requested,statuses[BATCH_DIRECTORY_LIMIT];
@@ -161,7 +162,7 @@ static void show_result_dialog(int index){
     if(statuses[index]==BATCH_CANCELLED)swprintf(message,sizeof(message)/sizeof(message[0]),nova_text(L"目录：%ls\n\n当前命令已终止。\n\n最后输出：\n%ls",L"Folder: %ls\n\nThe active command was terminated.\n\nLast output:\n%ls"),task.directories[index],detail);
     else if(errors[index])swprintf(message,sizeof(message)/sizeof(message[0]),nova_text(L"目录：%ls\nWindows 错误：%lu\n\n%ls",L"Folder: %ls\nWindows error: %lu\n\n%ls"),task.directories[index],errors[index],detail);
     else swprintf(message,sizeof(message)/sizeof(message[0]),nova_text(L"目录：%ls\n退出码：%lu\n\n%ls",L"Folder: %ls\nExit code: %lu\n\n%ls"),task.directories[index],exit_codes[index],detail);
-    MessageBoxW(window,message,statuses[index]==BATCH_SUCCEEDED?nova_text(L"任务输出",L"Task output"):statuses[index]==BATCH_CANCELLED?nova_text(L"任务已取消",L"Task cancelled"):nova_text(L"任务失败",L"Task failed"),MB_OK|(statuses[index]==BATCH_FAILED?MB_ICONWARNING:MB_ICONINFORMATION));
+    nova_message_box(window,message,statuses[index]==BATCH_SUCCEEDED?nova_text(L"任务输出",L"Task output"):statuses[index]==BATCH_CANCELLED?nova_text(L"任务已取消",L"Task cancelled"):nova_text(L"任务失败",L"Task failed"),MB_OK|(statuses[index]==BATCH_FAILED?MB_ICONWARNING:MB_ICONINFORMATION));
 }
 static void refresh_row(int index){
     if(!list||index<0||index>=task.directory_count)return;
@@ -253,12 +254,15 @@ static void draw_text(HDC dc,const wchar_t *value,RECT area,HFONT font,COLORREF 
     HFONT old=SelectObject(dc,font);SetBkMode(dc,TRANSPARENT);SetTextColor(dc,color);DrawTextW(dc,value,-1,&area,format|DT_NOPREFIX);SelectObject(dc,old);
 }
 static void paint_window(HDC dc){
+    NovaTokens tok=nova_tokens();
     RECT client;GetClientRect(window,&client);FillRect(dc,&client,background);
-    RECT side={0,0,bpx(232),client.bottom};FillRect(dc,&side,panel);
-    HBRUSH border=CreateSolidBrush(nova_theme_border());
+    RECT side={0,0,bpx(232),client.bottom};FillRect(dc,&side,sidebar_brush?sidebar_brush:panel);
+    HBRUSH border=CreateSolidBrush(tok.border);
     if(border){RECT div={bpx(231),0,bpx(232),client.bottom};FillRect(dc,&div,border);DeleteObject(border);}
-    HWND framed[]={task_list,name_edit,command_edit,list,directory_edit,step_command_edit};
-    for(unsigned i=0;i<sizeof(framed)/sizeof(framed[0]);i++)if(framed[i]){RECT cr;GetWindowRect(framed[i],&cr);MapWindowPoints(NULL,window,(POINT*)&cr,2);InflateRect(&cr,2,2);nova_frame_rounded(dc,cr,bpx(6),nova_theme_border());}
+    if(!tok.is_apple)nova_ui_draw_input_frame(dc,window,task_list,dpi,PANEL,PANEL);
+    HWND framed_edits[]={name_edit,command_edit,directory_edit,step_command_edit};
+    for(unsigned i=0;i<sizeof(framed_edits)/sizeof(framed_edits[0]);i++)nova_ui_draw_input_frame(dc,window,framed_edits[i],dpi,BG,tok.input);
+    nova_ui_draw_input_frame(dc,window,list,dpi,BG,PANEL);
     wchar_t lib_title[64],sub_title[64];
     swprintf(lib_title,64,nova_text(L"任务库 · %d/%d",L"Tasks · %d/%d"),collection.count,BATCH_TASK_LIMIT);
     swprintf(sub_title,64,nova_text(L"子任务 · %d/%d",L"Subtasks · %d/%d"),collection.count?task.directory_count:0,BATCH_DIRECTORY_LIMIT);
@@ -450,7 +454,7 @@ static BOOL save_command(void){
     if(!next.name[wcsspn(next.name,L" \t\r\n")]){set_summary(nova_text(L"请输入任务名称。",L"Enter a task name."));SetFocus(name_edit);return FALSE;}
     BOOL changed[BATCH_DIRECTORY_LIMIT]={0};
     for(int i=0;i<next.directory_count;i++)changed[i]=wcscmp(next.directories[i],task.directories[i])||wcscmp(batch_task_command(&next,i),batch_task_command(&task,i));
-    if(!save_current(&next)){MessageBoxW(window,store_error(),L"NOVA Desktop",MB_OK|MB_ICONWARNING);return FALSE;}
+    if(!save_current(&next)){nova_message_box(window,store_error(),L"NOVA Desktop",MB_OK|MB_ICONWARNING);return FALSE;}
     for(int i=0;i<next.directory_count;i++)if(changed[i]){statuses[i]=BATCH_WAITING;exit_codes[i]=errors[i]=0;outputs[i][0]=0;}
     task=next;refresh_tasks();for(int i=0;i<task.directory_count;i++)refresh_row(i);show_step();set_summary(nova_text(L"任务已保存。",L"Task saved."));
     if(!running&&task_queue.count)PostMessageW(window,WM_BATCH_RESUME,0,0);
@@ -469,7 +473,7 @@ static void move_step(int source,int destination){
     memcpy(next.directories[destination],task.directories[source],sizeof(next.directories[destination]));
     memcpy(next.commands[destination],task.commands[source],sizeof(next.commands[destination]));
     /* Commit configuration before moving UI results; a failed write leaves order intact. */
-    if(!save_current(&next)){MessageBoxW(window,store_error(),L"NOVA Desktop",MB_OK|MB_ICONWARNING);return;}
+    if(!save_current(&next)){nova_message_box(window,store_error(),L"NOVA Desktop",MB_OK|MB_ICONWARNING);return;}
     int status=statuses[source];DWORD code=exit_codes[source],error=errors[source];wchar_t output[BATCH_OUTPUT_CAP];
     memcpy(output,outputs[source],sizeof(output));
     for(int i=source;i!=destination;i+=direction){
@@ -485,9 +489,9 @@ static BOOL begin_task_impl(const BatchTask *snapshot,int source_row,NovaLogSpan
     int slot=0;while(slot<BATCH_DIRECTORY_LIMIT&&active_runs[slot].worker)slot++;
     if(slot==BATCH_DIRECTORY_LIMIT)return FALSE;
     BatchRunContext *context=calloc(1,sizeof(*context));
-    if(!context){MessageBoxW(window,nova_text(L"内存不足，无法创建批量任务快照。",L"Not enough memory to create the batch task snapshot."),L"NOVA Desktop",MB_OK|MB_ICONWARNING);return FALSE;}
+    if(!context){nova_message_box(window,nova_text(L"内存不足，无法创建批量任务快照。",L"Not enough memory to create the batch task snapshot."),L"NOVA Desktop",MB_OK|MB_ICONWARNING);return FALSE;}
     context->completion=calloc(1,sizeof(BatchRunEvent));
-    if(!context->completion){free(context);MessageBoxW(window,nova_text(L"内存不足，无法启动任务。",L"Not enough memory to start the task."),L"NOVA Desktop",MB_OK|MB_ICONWARNING);return FALSE;}
+    if(!context->completion){free(context);nova_message_box(window,nova_text(L"内存不足，无法启动任务。",L"Not enough memory to start the task."),L"NOVA Desktop",MB_OK|MB_ICONWARNING);return FALSE;}
     context->owner=task_owner;context->snapshot=*snapshot;context->slot=slot;context->log=span;
     if(source_row>=0){
         lstrcpyW(context->snapshot.directories[0],snapshot->directories[source_row]);
@@ -495,7 +499,7 @@ static BOOL begin_task_impl(const BatchTask *snapshot,int source_row,NovaLogSpan
         context->snapshot.directory_count=1;context->snapshot.mode=BATCH_SEQUENTIAL;
     }
     HANDLE cancel_event=CreateEventW(NULL,TRUE,FALSE,NULL);
-    if(!cancel_event){free(context->completion);free(context);MessageBoxW(window,nova_text(L"无法创建批量任务取消事件。",L"Unable to create the batch task cancellation event."),L"NOVA Desktop",MB_OK|MB_ICONWARNING);return FALSE;}
+    if(!cancel_event){free(context->completion);free(context);nova_message_box(window,nova_text(L"无法创建批量任务取消事件。",L"Unable to create the batch task cancellation event."),L"NOVA Desktop",MB_OK|MB_ICONWARNING);return FALSE;}
     context->cancel=cancel_event;
     for(int i=0;i<collection.count;i++)if(collection.tasks[i].id==snapshot->id){selected_task=i;break;}
     if(source_row<0){
@@ -503,7 +507,7 @@ static BOOL begin_task_impl(const BatchTask *snapshot,int source_row,NovaLogSpan
         for(int i=0;i<task.directory_count;i++){statuses[i]=BATCH_WAITING;exit_codes[i]=errors[i]=0;outputs[i][0]=0;}
     }
     HANDLE worker=CreateThread(NULL,0,run_worker,context,0,NULL);
-    if(!worker){CloseHandle(cancel_event);free(context->completion);free(context);MessageBoxW(window,nova_text(L"无法创建批量任务工作线程。",L"Unable to create the batch task worker thread."),L"NOVA Desktop",MB_OK|MB_ICONWARNING);return FALSE;}
+    if(!worker){CloseHandle(cancel_event);free(context->completion);free(context);nova_message_box(window,nova_text(L"无法创建批量任务工作线程。",L"Unable to create the batch task worker thread."),L"NOVA Desktop",MB_OK|MB_ICONWARNING);return FALSE;}
     active_runs[slot].log=span;
     nova_log_write(NOVA_LOG_INFO,"batch_ui","request_accepted",L"op=%ld task=%lld slot=%d row=%d",span.id,snapshot->id,slot,source_row);
     active_runs[slot].worker=worker;active_runs[slot].cancel=cancel_event;active_runs[slot].row=source_row;
@@ -568,19 +572,19 @@ static void add_directory(void){
     if(result==1){
         lstrcpyW(task.commands[task.directory_count-1],task.command);
         statuses[task.directory_count-1]=BATCH_WAITING;
-        if(!save_current(&task)){batch_task_remove_directory(&task,task.directory_count-1);MessageBoxW(window,store_error(),L"NOVA Desktop",MB_OK|MB_ICONWARNING);}
+        if(!save_current(&task)){batch_task_remove_directory(&task,task.directory_count-1);nova_message_box(window,store_error(),L"NOVA Desktop",MB_OK|MB_ICONWARNING);}
         else{selected_step=task.directory_count-1;set_summary(nova_text(L"子任务已添加，可在下方编辑独立命令。",L"Subtask added. Edit its command below."));}
         refresh_list();enable_editor();edit_step();
     }
-    else if(result==0)MessageBoxW(window,nova_text(L"这个目录已经在任务列表中。",L"This folder is already in the task."),nova_text(L"未添加目录",L"Folder not added"),MB_OK|MB_ICONINFORMATION);
-    else MessageBoxW(window,nova_text(L"无法添加：任务最多包含 24 个目录，且路径不能超过 259 个字符。",L"Unable to add: a task supports up to 24 folders and paths up to 259 characters."),nova_text(L"未添加目录",L"Folder not added"),MB_OK|MB_ICONWARNING);
+    else if(result==0)nova_message_box(window,nova_text(L"这个目录已经在任务列表中。",L"This folder is already in the task."),nova_text(L"未添加目录",L"Folder not added"),MB_OK|MB_ICONINFORMATION);
+    else nova_message_box(window,nova_text(L"无法添加：任务最多包含 24 个目录，且路径不能超过 259 个字符。",L"Unable to add: a task supports up to 24 folders and paths up to 259 characters."),nova_text(L"未添加目录",L"Folder not added"),MB_OK|MB_ICONWARNING);
 }
 static void remove_directory(void){
     if(!step_available(selected_step)||!save_command())return;
     int selected=ListView_GetNextItem(list,-1,LVNI_SELECTED);if(selected<0)return;
     BatchTask previous=task;
     if(batch_task_remove_directory(&task,selected)){
-        if(!save_current(&task)){task=previous;MessageBoxW(window,store_error(),L"NOVA Desktop",MB_OK|MB_ICONWARNING);}
+        if(!save_current(&task)){task=previous;nova_message_box(window,store_error(),L"NOVA Desktop",MB_OK|MB_ICONWARNING);}
         else{for(int i=0;i<BATCH_DIRECTORY_LIMIT;i++)if(active_runs[i].worker&&active_runs[i].row>selected)active_runs[i].row--;
             for(int i=selected;i<task.directory_count;i++){statuses[i]=statuses[i+1];exit_codes[i]=exit_codes[i+1];errors[i]=errors[i+1];lstrcpynW(outputs[i],outputs[i+1],BATCH_OUTPUT_CAP);}statuses[task.directory_count]=BATCH_WAITING;exit_codes[task.directory_count]=errors[task.directory_count]=0;outputs[task.directory_count][0]=0;set_summary(nova_text(L"目录已移除；磁盘内容未更改。",L"Folder removed; files on disk were not changed."));}
         selected_step=-1;refresh_list();enable_editor();
@@ -591,17 +595,17 @@ static void new_task(void){
     int previous=selected_task;selected_task=collection.count++;
     ZeroMemory(&task,sizeof(task));swprintf(task.name,BATCH_NAME_CAP,nova_text(L"任务 %d",L"Task %d"),collection.count);
     lstrcpyW(task.command,L"git pull origin main");
-    if(!store_save_batch_tasks(&collection)){collection.count--;selected_task=previous;MessageBoxW(window,store_error(),L"NOVA Desktop",MB_OK|MB_ICONWARNING);return;}
+    if(!store_save_batch_tasks(&collection)){collection.count--;selected_task=previous;nova_message_box(window,store_error(),L"NOVA Desktop",MB_OK|MB_ICONWARNING);return;}
     refresh_tasks();show_task();SetFocus(name_edit);SendMessageW(name_edit,EM_SETSEL,0,-1);
 }
 static void delete_task(void){
     if(running||!collection.count)return;
     wchar_t prompt[256];
     swprintf(prompt,256,nova_text(L"删除任务「%ls」（共 %d 个子任务）？\n目录和文件不会被删除。",L"Delete task \"%ls\" (%d subtasks)?\nFolders and files will remain."),task.name,task.directory_count);
-    if(MessageBoxW(window,prompt,nova_text(L"删除任务",L"Delete task"),MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)!=IDYES)return;
+    if(nova_message_box(window,prompt,nova_text(L"删除任务",L"Delete task"),MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION)!=IDYES)return;
     BatchTaskList *previous=malloc(sizeof(*previous));if(!previous)return;*previous=collection;
     memmove(&collection.tasks[selected_task],&collection.tasks[selected_task+1],(size_t)(collection.count-selected_task-1)*sizeof(BatchTask));collection.count--;
-    if(!store_save_batch_tasks(&collection)){collection=*previous;MessageBoxW(window,store_error(),L"NOVA Desktop",MB_OK|MB_ICONWARNING);}
+    if(!store_save_batch_tasks(&collection)){collection=*previous;nova_message_box(window,store_error(),L"NOVA Desktop",MB_OK|MB_ICONWARNING);}
     else{if(selected_task>=collection.count)selected_task=collection.count?collection.count-1:0;if(!collection.count)ZeroMemory(&task,sizeof(task));}
     free(previous);refresh_tasks();show_task();if(task_owner)PostMessageW(task_owner,WM_NOVA_BATCH_CHANGED,0,0);
 }
@@ -615,7 +619,10 @@ static LRESULT CALLBACK window_proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp){
     case WM_CREATE:{
         window=hwnd;HDC dc=GetDC(hwnd);dpi=GetDeviceCaps(dc,LOGPIXELSX);ReleaseDC(hwnd,dc);
         body_font=nova_create_ui_font(dpi,15,FW_NORMAL);title_font=nova_create_ui_font(dpi,24,FW_SEMIBOLD);
-        background=CreateSolidBrush(BG);panel=CreateSolidBrush(PANEL);
+        NovaTokens tok=nova_tokens();
+        background=CreateSolidBrush(tok.bg);panel=CreateSolidBrush(tok.panel);
+        input_brush=CreateSolidBrush(tok.input);
+        sidebar_brush=CreateSolidBrush(tok.is_apple?tok.pane_header_inactive:tok.panel);
         shortcut_button=make_button(nova_text(L"添加到工作区…",L"Add to workspace…"),ID_TASK_SHORTCUT);
         task_list=CreateWindowExW(0,L"LISTBOX",nova_text(L"已保存的任务",L"Saved tasks"),WS_CHILD|WS_VISIBLE|WS_TABSTOP|WS_VSCROLL|LBS_NOTIFY|LBS_OWNERDRAWFIXED|LBS_HASSTRINGS|LBS_NOINTEGRALHEIGHT,0,0,10,10,hwnd,(HMENU)ID_TASKS,GetModuleHandleW(NULL),NULL);
         name_label=CreateWindowExW(0,L"STATIC",nova_text(L"名称",L"Name"),WS_CHILD|WS_VISIBLE,0,0,10,10,hwnd,NULL,GetModuleHandleW(NULL),NULL);
@@ -649,6 +656,13 @@ static LRESULT CALLBACK window_proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp){
         for(unsigned i=0;i<sizeof(step_fields)/sizeof(step_fields[0]);i++)SendMessageW(step_fields[i],WM_SETFONT,(WPARAM)body_font,TRUE);
         SendMessageW(directory_edit,EM_SETLIMITTEXT,BATCH_DIRECTORY_CAP-1,0);SendMessageW(directory_edit,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELPARAM(bpx(8),bpx(8)));
         SendMessageW(step_command_edit,EM_SETLIMITTEXT,BATCH_COMMAND_CAP-1,0);SendMessageW(step_command_edit,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELPARAM(bpx(8),bpx(8)));
+        nova_ui_subclass_combobox(mode_combo,BG);
+        SendMessageW(mode_combo,CB_SETITEMHEIGHT,(WPARAM)-1,bpx(26));
+        SendMessageW(mode_combo,CB_SETITEMHEIGHT,0,bpx(max(28,nova_ui_font_size()+13)));
+        SetWindowTheme(mode_combo,nova_light_theme?L"Explorer":L"DarkMode_Explorer",NULL);
+        SetWindowTheme(task_list,nova_light_theme?L"Explorer":L"DarkMode_Explorer",NULL);
+        HWND focus_edits[]={name_edit,command_edit,directory_edit,step_command_edit};
+        for(unsigned i=0;i<sizeof(focus_edits)/sizeof(focus_edits[0]);i++)nova_ui_subclass_edit_focus(focus_edits[i]);
         column.pszText=(LPWSTR)nova_text(L"状态",L"Status");ListView_InsertColumn(list,2,&column);
         selected_step=-1;
         if(!summary_text[0])set_summary(task.directory_count?nova_text(L"准备就绪。",L"Ready."):nova_text(L"设置命令并添加执行目录。",L"Set a command and add working folders."));
@@ -659,33 +673,37 @@ static LRESULT CALLBACK window_proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp){
     case WM_ERASEBKGND:return 1;
     case WM_PAINT:{PAINTSTRUCT paint;HDC dc=BeginPaint(hwnd,&paint);paint_window(dc);EndPaint(hwnd,&paint);return 0;}
     case WM_CTLCOLORSTATIC:SetTextColor((HDC)wp,TEXT);SetBkColor((HDC)wp,BG);return (LRESULT)background;
-    case WM_CTLCOLOREDIT:case WM_CTLCOLORLISTBOX:SetTextColor((HDC)wp,TEXT);SetBkColor((HDC)wp,PANEL);return (LRESULT)panel;
+    case WM_CTLCOLOREDIT:SetTextColor((HDC)wp,TEXT);SetBkColor((HDC)wp,nova_theme_input());return (LRESULT)(input_brush?input_brush:panel);
+    case WM_CTLCOLORLISTBOX:{
+        NovaTokens tok=nova_tokens();
+        BOOL is_side=((HWND)lp==task_list);
+        COLORREF c=is_side?(tok.is_apple?tok.pane_header_inactive:tok.panel):tok.popup;
+        SetTextColor((HDC)wp,TEXT);SetBkColor((HDC)wp,c);
+        return (LRESULT)(is_side?(sidebar_brush?sidebar_brush:panel):panel);
+    }
     case WM_MEASUREITEM:if(((MEASUREITEMSTRUCT*)lp)->CtlID==ID_TASKS){((MEASUREITEMSTRUCT*)lp)->itemHeight=bpx(max(44,nova_ui_font_size()*2+12));return TRUE;}if(((MEASUREITEMSTRUCT*)lp)->CtlID==2112){((MEASUREITEMSTRUCT*)lp)->itemHeight=bpx(max(28,nova_ui_font_size()+13));return TRUE;}break;
     case WM_DRAWITEM:{DRAWITEMSTRUCT *draw=(DRAWITEMSTRUCT*)lp;
+        NovaTokens tok=nova_tokens();
         if(draw->CtlID==ID_TASKS){
-            BOOL sel=(draw->itemState&ODS_SELECTED)!=0;
-            FillRect(draw->hDC,&draw->rcItem,panel);
-            RECT pill=draw->rcItem;InflateRect(&pill,-bpx(3),-bpx(2));
-            nova_draw_rounded_box(draw->hDC,pill,bpx(7),PANEL,sel?nova_theme_active_row():PANEL,PANEL,FALSE);
-            if(sel){RECT bar={pill.left+bpx(2),pill.top+bpx(7),pill.left+bpx(5),pill.bottom-bpx(7)};nova_draw_accent_bar(draw->hDC,bar,ACCENT);}
-            if(draw->itemID!=(UINT)-1){wchar_t label[BATCH_NAME_CAP];SendMessageW(task_list,LB_GETTEXT,draw->itemID,(LPARAM)label);RECT area=pill;area.left+=bpx(12);area.right-=bpx(8);draw_text(draw->hDC,label,area,body_font,TEXT,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);}
-            if(draw->itemState&ODS_FOCUS){RECT f=pill;InflateRect(&f,-2,-2);DrawFocusRect(draw->hDC,&f);}
+            wchar_t label[BATCH_NAME_CAP]=L"";
+            if(draw->itemID!=(UINT)-1)SendMessageW(task_list,LB_GETTEXT,draw->itemID,(LPARAM)label);
+            nova_ui_draw_listbox_item(draw,dpi,body_font,label,tok.is_apple?tok.pane_header_inactive:tok.panel);
             return TRUE;
         }
         if(draw->CtlID==2112){
-            FillRect(draw->hDC,&draw->rcItem,panel);RECT area=draw->rcItem;area.left+=bpx(6);
-            const wchar_t *label=draw->itemID==BATCH_PARALLEL?nova_text(L"同时执行（所有目录）",L"Parallel (all folders)"):nova_text(L"顺序执行（逐个目录）",L"Sequential (one folder at a time)");
-            draw_text(draw->hDC,label,area,body_font,TEXT,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS);if(draw->itemState&ODS_FOCUS)DrawFocusRect(draw->hDC,&draw->rcItem);return TRUE;
+            nova_ui_draw_combobox_item(draw,dpi,body_font);
+            return TRUE;
         }
         if(draw->CtlID<ID_BATCH_ADD||draw->CtlID>ID_STEP_CANCEL)break;
         BOOL primary=draw->CtlID==ID_BATCH_RUN;
         BOOL disabled=(draw->itemState&ODS_DISABLED)!=0;
-        BOOL hot=hover_button==draw->hwndItem||(draw->itemState&ODS_SELECTED)!=0;
+        BOOL hot=hover_button==draw->hwndItem&&!disabled;
+        BOOL pressed=(draw->itemState&ODS_SELECTED)!=0;
         BOOL in_sidebar=(draw->CtlID==ID_TASK_NEW||draw->CtlID==ID_TASK_DELETE);
-        COLORREF fill=disabled?nova_theme_button_disabled():primary?(hot?nova_theme_accent_hot():ACCENT):(hot?nova_theme_hover():nova_theme_button());
-        nova_draw_rounded_box(draw->hDC,draw->rcItem,bpx(6),in_sidebar?PANEL:BG,fill,nova_theme_border(),!primary);
-        wchar_t label[80];GetWindowTextW(draw->hwndItem,label,80);draw_text(draw->hDC,label,draw->rcItem,body_font,disabled?nova_theme_disabled():primary?nova_theme_primary_text():TEXT,DT_SINGLELINE|DT_CENTER|DT_VCENTER|DT_END_ELLIPSIS);
-        if(draw->itemState&ODS_FOCUS){RECT focus=draw->rcItem;InflateRect(&focus,-3,-3);DrawFocusRect(draw->hDC,&focus);}return TRUE;}
+        COLORREF pbg=in_sidebar?(tok.is_apple?tok.pane_header_inactive:tok.panel):tok.bg;
+        wchar_t label[80];GetWindowTextW(draw->hwndItem,label,80);
+        nova_ui_draw_button(draw->hDC,draw->rcItem,dpi,body_font,label,pbg,primary,FALSE,hot,pressed,disabled,(draw->itemState&ODS_FOCUS)!=0);
+        return TRUE;}
     case WM_COMMAND:
         if(LOWORD(wp)==ID_STEP_CANCEL){cancel_selected_step();return 0;}
         if(!refreshing&&((HIWORD(wp)==EN_CHANGE&&GetFocus()==(HWND)lp)||(LOWORD(wp)==2112&&HIWORD(wp)==CBN_SELCHANGE)))set_summary(nova_text(L"有未保存的修改。",L"Unsaved changes."));
@@ -707,8 +725,9 @@ static LRESULT CALLBACK window_proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp){
             NMCUSTOMDRAW *draw=(NMCUSTOMDRAW*)lp;
             if(draw->dwDrawStage==CDDS_PREPAINT)return CDRF_NOTIFYITEMDRAW;
             if(draw->dwDrawStage==CDDS_ITEMPREPAINT){
-                FillRect(draw->hdc,&draw->rc,panel);RECT area=draw->rc;area.left+=bpx(8);
-                draw_text(draw->hdc,draw->dwItemSpec==2?nova_text(L"状态",L"Status"):draw->dwItemSpec==1?nova_text(L"命令",L"Command"):nova_text(L"工作目录",L"Working folder"),area,body_font,TEXT,DT_SINGLELINE|DT_VCENTER);return CDRF_SKIPDEFAULT;
+                const wchar_t *hdr=draw->dwItemSpec==2?nova_text(L"状态",L"Status"):draw->dwItemSpec==1?nova_text(L"命令",L"Command"):nova_text(L"工作目录",L"Working folder");
+                nova_ui_draw_header_item(draw,dpi,body_font,hdr);
+                return CDRF_SKIPDEFAULT;
             }
         }
         if(notice->idFrom==ID_BATCH_LIST&&notice->code==LVN_ITEMCHANGING&&!refreshing){
@@ -722,7 +741,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp){
         if(notice->idFrom==ID_BATCH_LIST&&notice->code==LVN_GETEMPTYMARKUP){NMLVEMPTYMARKUP *empty=(NMLVEMPTYMARKUP*)lp;empty->dwFlags=EMF_CENTERED;lstrcpynW(empty->szMarkup,nova_text(L"点击“新增子任务”，设置工作目录和命令。",L"Add a subtask, then set its folder and command."),sizeof(empty->szMarkup)/sizeof(empty->szMarkup[0]));return TRUE;}
         return 0;}
     case WM_CLOSE:close_manager();return 0;
-    case WM_DESTROY:if(row_height_images){ListView_SetImageList(list,NULL,LVSIL_SMALL);ImageList_Destroy(row_height_images);row_height_images=NULL;}selected_step=-1;run_step_button=cancel_step_button=NULL;edit_button=apply_button=browse_button=directory_edit=step_command_edit=directory_label=step_command_label=NULL;shortcut_button=command_edit=command_label=save_button=task_list=name_edit=mode_combo=new_task_button=delete_task_button=name_label=mode_label=NULL;window=NULL;list=NULL;add_button=remove_button=run_button=close_button=NULL;hover_button=NULL;DeleteObject(body_font);DeleteObject(title_font);DeleteObject(background);DeleteObject(panel);body_font=title_font=NULL;background=panel=NULL;return 0;
+    case WM_DESTROY:if(row_height_images){ListView_SetImageList(list,NULL,LVSIL_SMALL);ImageList_Destroy(row_height_images);row_height_images=NULL;}selected_step=-1;run_step_button=cancel_step_button=NULL;edit_button=apply_button=browse_button=directory_edit=step_command_edit=directory_label=step_command_label=NULL;shortcut_button=command_edit=command_label=save_button=task_list=name_edit=mode_combo=new_task_button=delete_task_button=name_label=mode_label=NULL;window=NULL;list=NULL;add_button=remove_button=run_button=close_button=NULL;hover_button=NULL;DeleteObject(body_font);DeleteObject(title_font);DeleteObject(background);DeleteObject(panel);if(input_brush)DeleteObject(input_brush);if(sidebar_brush)DeleteObject(sidebar_brush);body_font=title_font=NULL;background=panel=input_brush=sidebar_brush=NULL;return 0;
     }
     return DefWindowProcW(hwnd,message,wp,lp);
 }
@@ -730,7 +749,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp){
 BOOL batch_tasks_open(HWND owner){
     task_owner=owner;
     if(window){ShowWindow(window,SW_RESTORE);SetForegroundWindow(window);return TRUE;}
-    if(!loaded){if(!store_load_batch_tasks(&collection)){MessageBoxW(owner,store_error(),L"NOVA Desktop",MB_OK|MB_ICONWARNING);return FALSE;}loaded=TRUE;}
+    if(!loaded){if(!store_load_batch_tasks(&collection)){nova_message_box(owner,store_error(),L"NOVA Desktop",MB_OK|MB_ICONWARNING);return FALSE;}loaded=TRUE;}
     WNDCLASSEXW wc={0};wc.cbSize=sizeof(wc);wc.hInstance=GetModuleHandleW(NULL);wc.lpfnWndProc=window_proc;wc.lpszClassName=BATCH_CLASS;wc.hCursor=LoadCursorW(NULL,IDC_ARROW);wc.hbrBackground=(HBRUSH)(COLOR_WINDOW+1);RegisterClassExW(&wc);
     HDC dc=GetDC(owner);if(dc){dpi=GetDeviceCaps(dc,LOGPIXELSX);ReleaseDC(owner,dc);}
     RECT owner_rect;GetWindowRect(owner,&owner_rect);int width=MulDiv(1120,dpi,96),height=MulDiv(800,dpi,96),x=owner_rect.left+(owner_rect.right-owner_rect.left-width)/2,y=owner_rect.top+(owner_rect.bottom-owner_rect.top-height)/2;
@@ -812,9 +831,12 @@ static BOOL CALLBACK batch_child_appearance(HWND child,LPARAM font){
 }
 void batch_tasks_appearance_changed(void){
     if(!window)return;
-    HBRUSH next_bg=CreateSolidBrush(BG),next_panel=CreateSolidBrush(PANEL);
+    NovaTokens tok=nova_tokens();
+    HBRUSH next_bg=CreateSolidBrush(tok.bg),next_panel=CreateSolidBrush(tok.panel),next_input=CreateSolidBrush(tok.input),next_side=CreateSolidBrush(tok.is_apple?tok.pane_header_inactive:tok.panel);
     if(next_bg){if(background)DeleteObject(background);background=next_bg;}
     if(next_panel){if(panel)DeleteObject(panel);panel=next_panel;}
+    if(next_input){if(input_brush)DeleteObject(input_brush);input_brush=next_input;}
+    if(next_side){if(sidebar_brush)DeleteObject(sidebar_brush);sidebar_brush=next_side;}
     HFONT next_body=nova_create_ui_font(dpi,15,FW_NORMAL),next_title=nova_create_ui_font(dpi,24,FW_SEMIBOLD);
     HFONT old_body=body_font,old_title=title_font;
     if(next_body)body_font=next_body;
@@ -826,7 +848,11 @@ void batch_tasks_appearance_changed(void){
         if(next_row){ListView_SetImageList(list,next_row,LVSIL_SMALL);if(row_height_images)ImageList_Destroy(row_height_images);row_height_images=next_row;}
     }
     if(task_list)SendMessageW(task_list,LB_SETITEMHEIGHT,0,bpx(max(44,nova_ui_font_size()*2+12)));
-    if(mode_combo)SendMessageW(mode_combo,CB_SETITEMHEIGHT,0,bpx(max(28,nova_ui_font_size()+13)));
+    if(mode_combo){
+        nova_ui_set_parent_bg(mode_combo,BG);
+        SendMessageW(mode_combo,CB_SETITEMHEIGHT,(WPARAM)-1,bpx(26));
+        SendMessageW(mode_combo,CB_SETITEMHEIGHT,0,bpx(max(28,nova_ui_font_size()+13)));
+    }
     if(old_body&&old_body!=body_font)DeleteObject(old_body);
     if(old_title&&old_title!=title_font)DeleteObject(old_title);
     nova_apply_window_chrome(window);
